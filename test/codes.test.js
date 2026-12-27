@@ -12,7 +12,7 @@ const m=(c,time,s='school')=>({text:'Your code is '+c,sender:s,time});
 test('newest wins',()=>a.equal(pickCode([m('111111',5),m('222222',9)],{since:0}).code,'222222'));
 test('old, used and wrong-sender skipped',()=>a.equal(pickCode([m('111111',5),m('222222',9),m('333333',1),m('444444',10,'bank')].map(x=>({...x,exact:true})),{since:3,used:[{code:'222222',until:9}],sender:'School'}).code,'111111'));
 test('same code in a newer email counts again',()=>a.equal(pickCode([{...m('222222',20),exact:true}],{since:0,used:[{code:'222222',until:9}]}).code,'222222'));
-const {newestWithCode}=require('../extension/gmail.js');const has=t=>!!x(t);
+require('../extension/clock.js');const {newestWithCode}=require('../extension/gmail.js');const has=t=>!!x(t);
 const msg=(t,b)=>`<table><tr><td><b>Campus ID</b> &lt;no-reply@school.test&gt;</td><td>Sun, Dec 27, 2026 at ${t}</td></tr><tr><td>To: me@gmail.test</td></tr><tr><td>${b}</td></tr></table>`;
 const c=n=>'Here is your one-time use passcode for your Student CampusID: '+n;
 test('grouped emails: newest code wins',()=>a.equal(x(newestWithCode('<title>Gmail - OTP</title>'+msg('1:31 AM',c('111222'))+msg('1:33 AM',c('333444')),has)).code,'333444'));

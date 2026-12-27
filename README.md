@@ -45,6 +45,9 @@ Next time, the code fills in by itself. To type the code in but press the button
 | --- | --- |
 | Gmail groups many code emails together | It takes the newest one |
 | The site sends the same code twice | It is accepted again |
+| The code lands in Gmail's Promotions, Social or Updates | Found like any other |
+| A Gmail filter moves it out of the inbox | Found within a few seconds |
+| The computer's clock is wrong | It goes by the mail server's clock |
 | The code goes to Gmail's spam folder | Spam is checked after a few seconds |
 | The email is slow | It keeps looking for 5 minutes |
 | You opened the email yourself | Found if it is showing in a Gmail tab |
@@ -95,6 +98,7 @@ Still stuck? [Open an issue](../../issues/new/choose). Leave out your codes, add
 | `background.js` | Decides which site may ask for a code, and reads the inbox |
 | `gmail.js` | Finds new mail in Gmail's feed and opens the newest message in it |
 | `codes.js` | Picks the code out of the text |
+| `clock.js` | Corrects for a computer clock that is wrong |
 | `providers.js` | The email services and their addresses |
 | `popup.*` | The window behind the toolbar icon |
 

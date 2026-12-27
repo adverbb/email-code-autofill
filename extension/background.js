@@ -1,4 +1,4 @@
-importScripts('codes.js', 'gmail.js', 'providers.js');
+importScripts('clock.js', 'codes.js', 'gmail.js', 'providers.js');
 
 const MINUTE = 60_000;
 
@@ -45,7 +45,7 @@ chrome.storage.local.onChanged.addListener((c) => c.sites && syncSites());
 
 // Runs inside the webmail tab. Finds every time of day on the page, since only today's mail shows one,
 // and returns the message each belongs to. That way it needs to know little about each service.
-function readMessageList() {
+function readMessageList(now) {
   const ROW =
     'tr.zA, [data-message-id], [data-convid], [data-test-id="message-list-item"], [data-shortcut-target="item-container"], [role="option"], [role="row"], [role="listitem"], [role="treeitem"], li';
   const TIME = /^(\d{1,2}):(\d{2})\s?(?:([ap])\.?m\.?)?(?:\s*\(.*\))?$/i;
@@ -68,9 +68,9 @@ function readMessageList() {
     const row = el.closest(ROW) || guessRow(el);
     if (!row) continue;
     const hour = t[3] ? (t[1] % 12) + (/p/i.test(t[3]) ? 12 : 0) : +t[1];
-    const d = new Date();
+    const d = new Date(now);
     d.setHours(hour, +t[2], 0, 0);
-    if (d > Date.now() + 120_000) d.setDate(d.getDate() - 1);
+    if (d > now + 120_000) d.setDate(d.getDate() - 1);
     rows.set(row, d.getTime());
   }
   return [...rows].map(([row, time]) => {
@@ -108,7 +108,7 @@ async function readInboxTab(inbox, openIfMissing) {
     if (tab.status !== 'complete') continue; // a loading page would hold up the reply
     try {
       // Chrome can freeze a background tab, and a frozen tab never answers. So stop waiting after a moment.
-      const reading = chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: readMessageList });
+      const reading = chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: readMessageList, args: [Clock.now()] });
       const frames = await Promise.race([reading, new Promise((_, fail) => setTimeout(fail, 1500, new Error('no answer')))]);
       messages.push(...frames.flatMap((f) => f.result || []));
     } catch {
@@ -131,12 +131,15 @@ async function closeOpenedTab() {
 let failingSince = 0; // when Gmail stopped answering, or 0 while it works
 
 // The unread list is quick to read and is checked every time. The places that seldom have the code
-// (an open Gmail tab, and spam) cost more, so after the first second they are checked every 3 seconds.
+// (an open Gmail tab, mail outside the inbox, and spam) cost more, so after the first second they are checked every 3 seconds.
 let lastWideLook = 0;
 
 async function readInbox(inbox, since, sender, pick, waited = 0) {
   if (!navigator.onLine) return { messages: [], note: 'offline' };
-  if (inbox.kind !== 'gmail') return readInboxTab(inbox, true);
+  if (inbox.kind !== 'gmail') {
+    await Clock.ask(Providers.homeFor(inbox));
+    return readInboxTab(inbox, true);
+  }
   const options = {
     since,
     sender,
@@ -152,8 +155,10 @@ async function readInbox(inbox, since, sender, pick, waited = 0) {
   if (gmail && waited > 1000 && Date.now() - lastWideLook < 3000) return { ...gmail, note: 'feed' };
   lastWideLook = Date.now();
   const tab = await readInboxTab(inbox, !gmail && Date.now() - failingSince > 2000);
-  if (gmail && waited > 4000 && !pick(tab.messages)) {
-    const spam = await Gmail.readGmail(inbox.account, { ...options, folder: 'spam' }).catch(() => null);
+  if (gmail && waited > 1000 && !pick(tab.messages)) {
+    const look = (folder) => Gmail.readGmail(inbox.account, { ...options, folder }).catch(() => null);
+    const [all, spam] = await Promise.all([look('all'), waited > 4000 ? look('spam') : null]);
+    if (all && pick(all.messages)) return { ...all, note: 'feed' };
     if (spam && pick(spam.messages)) return { ...spam, note: 'spam' };
   }
   return {
@@ -199,7 +204,7 @@ async function handle(msg, sender) {
     const since = Math.max(Number(msg.since) || 0, Date.now() - 15 * MINUTE); // never look back further
     const from = site.sender || '';
     const used = await usedCodes();
-    const pick = (messages) => Codes.pickCode(messages, { since, used, sender: from });
+    const pick = (messages) => Codes.pickCode(messages, { since: Clock.toServer(since), used, sender: from });
     const { messages, count, note } = await readInbox(inbox, since, from, pick, Number(msg.waited) || 0);
     const hit = pick(messages);
     if (hit) {
@@ -207,10 +212,10 @@ async function handle(msg, sender) {
       const press = autoSubmit && (await presses(sender.origin)).length < 3;
       return { code: hit.code, until: hit.exact ? hit.time : hit.time + MINUTE, autoSubmit: press, note };
     }
-    return { note, count: count ?? messages.length, alreadyUsed: !!Codes.pickCode(messages, { since, sender: from }) };
+    return { note, count: count ?? messages.length, alreadyUsed: !!Codes.pickCode(messages, { since: Clock.toServer(since), sender: from }) };
   }
   if (msg.type === 'used-code') {
-    const entry = { code: String(msg.code), until: Number(msg.until) || Date.now(), at: Date.now() };
+    const entry = { code: String(msg.code), until: Number(msg.until) || Clock.now(), at: Date.now() };
     await chrome.storage.session.set({ used: [...(await usedCodes()), entry] });
     if (msg.pressed) await chrome.storage.session.set({ presses: [...(await presses()), { site: sender.origin, at: Date.now() }] });
     await closeOpenedTab();

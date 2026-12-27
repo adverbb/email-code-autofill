@@ -12,17 +12,21 @@
   let pausedUntil = 0; // set when Gmail says we ask too often
   async function get(url) {
     if (Date.now() < pausedUntil) throw new Error('waiting for Gmail');
+    const sentAt = Date.now();
     const res = await fetch(url, { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    Clock.learn(res, sentAt);
     if (res.status === 429) pausedUntil = Date.now() + 30_000;
     if (!res.ok) throw new Error(`Gmail answered ${res.status}`);
     return res.text();
   }
   const home = (account) => `https://mail.google.com/mail/u/${account || 0}/`;
 
-  // Unread mail in the inbox, or in spam, newest first. One entry is a whole conversation: `time` is its newest message,
+  // Unread mail, newest first. The inbox includes the Promotions, Social, Updates and Forums tabs.
+  // "all" adds mail that a filter moved out of the inbox. One entry is a whole conversation: `time` is its newest message,
   // but `preview` can be its OLDEST one. So never take a code from `preview`.
+  const FEEDS = { inbox: 'feed/atom', all: 'feed/atom/%5Eall', spam: 'feed/atom/spam' };
   async function readFeed(account, folder = 'inbox') {
-    const xml = await get(home(account) + (folder === 'spam' ? 'feed/atom/spam' : 'feed/atom'));
+    const xml = await get(home(account) + FEEDS[folder]);
     if (!xml.includes('<feed')) throw new Error('not signed in');
     const tag = (s, name) => unescapeXml((s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`)) || [])[1] || '');
     return [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map(([, e]) => ({
@@ -44,11 +48,12 @@
 
   const read = new Map(); // message id -> text, so each email is opened once
 
-  // Conversations with something new since `since`, each with the text of its newest message.
+  // Conversations with something new since `since` (by this computer's clock), each with the text of its newest message.
   async function readGmail(account, { since, sender = '', folder = 'inbox', hasCode, looksLikeCode }) {
     const feed = await readFeed(account, folder);
+    const from = Clock.toServer(since); // the clock was learned from the answer above
     const fresh = feed
-      .filter((e) => e.id && e.time >= since && looksLikeCode(e.preview))
+      .filter((e) => e.id && e.time >= from && looksLikeCode(e.preview))
       .filter((e) => `${e.sender} ${e.preview}`.toLowerCase().includes(sender.toLowerCase()))
       .sort((a, b) => b.time - a.time)
       .slice(0, 3);
