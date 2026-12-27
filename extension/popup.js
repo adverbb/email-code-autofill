@@ -83,6 +83,8 @@ $('sender').onchange = () => {
 };
 $('autoSubmit').onchange = () => chrome.storage.local.set({ autoSubmit: $('autoSubmit').checked });
 
+$('version').textContent = `Version ${chrome.runtime.getManifest().version}`;
+
 (async () => {
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.url?.startsWith('https://')) origin = new URL(tab.url).origin;

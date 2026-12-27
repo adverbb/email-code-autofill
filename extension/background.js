@@ -135,10 +135,12 @@ async function readInboxTab(inbox, openIfMissing) {
     }
     if (tab.status !== 'complete') continue; // a loading page would hold up the reply
     try {
-      const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readMessageList });
+      // Chrome can freeze a background tab, and a frozen tab never answers. So stop waiting after a moment.
+      const reading = chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readMessageList });
+      const [{ result }] = await Promise.race([reading, new Promise((_, fail) => setTimeout(fail, 1500, new Error('no answer')))]);
       messages.push(...(result || []));
     } catch {
-      // The tab closed or moved to a page we may not read.
+      // The tab is frozen, closed, or moved to a page we may not read.
     }
   }
   return { messages, note: 'tab' };
@@ -153,12 +155,14 @@ async function closeOpenedTab() {
   if (tab && !tab.active) await chrome.tabs.remove(tab.id).catch(() => {});
 }
 
-async function readInbox(inbox, openIfMissing) {
-  if (inbox.kind !== 'gmail') return readInboxTab(inbox, openIfMissing);
+// Reads the inbox. `enough` says whether what was read so far will do, so slower places are skipped.
+async function readInbox(inbox, enough = () => false) {
+  if (inbox.kind !== 'gmail') return readInboxTab(inbox, true);
+  const feed = await readGmailFeed(inbox.account).catch(() => null);
+  if (feed && enough(feed)) return { messages: feed, note: 'feed' };
   // The feed leaves out mail that was already opened, so also look at a Gmail tab if there is one.
   // No feed means signed out, or turned off for this account: then a Gmail tab is needed.
-  let [feed, tab] = await Promise.all([readGmailFeed(inbox.account).catch(() => null), readInboxTab(inbox, false)]);
-  if (!feed && tab.note === 'no-tab') tab = await readInboxTab(inbox, openIfMissing);
+  const tab = await readInboxTab(inbox, !feed);
   return { messages: [...(feed || []), ...tab.messages], note: feed ? 'feed' : tab.note };
 }
 
@@ -174,7 +178,7 @@ async function handle(msg, sender) {
 
   if (msg.type === 'test-inbox') {
     if (!sender.url?.startsWith(chrome.runtime.getURL('')) || !inbox) return { error: 'Choose your email first.' };
-    const { messages, note } = await readInbox(inbox, true);
+    const { messages, note } = await readInbox(inbox);
     return { note, count: messages.length };
   }
 
@@ -186,10 +190,12 @@ async function handle(msg, sender) {
     if (!inbox) return { error: 'Choose your email in the extension first.' };
     // Mail lists show whole minutes, so round the start down. Never look back more than 15 minutes.
     const since = Math.floor(Math.max(Number(msg.since) || 0, Date.now() - 15 * MINUTE) / MINUTE) * MINUTE;
-    const { messages, note } = await readInbox(inbox, true);
     const used = (await usedCodes()).map((u) => u.code);
-    const hit = Codes.pickCode(messages, { since, used, sender: site.sender || '' });
-    return hit ? { code: hit.code, autoSubmit } : { note };
+    const pick = (messages) => Codes.pickCode(messages, { since, used, sender: site.sender || '' });
+    const { messages, note } = await readInbox(inbox, pick);
+    const hit = pick(messages);
+    if (hit) return { code: hit.code, autoSubmit };
+    return { note, count: messages.length, alreadyUsed: !!Codes.pickCode(messages, { since, sender: site.sender || '' }) };
   }
   if (msg.type === 'used-code') {
     await chrome.storage.session.set({ used: [...(await usedCodes()), { code: String(msg.code), at: Date.now() }] });

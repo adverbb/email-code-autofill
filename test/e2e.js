@@ -10,12 +10,13 @@ const G=process.argv[2];
   require('child_process').execSync(`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${b}/k.pem -out ${b}/c.pem -days 2 -subj /CN=test`,{stdio:'ignore'});
 }
 const {chromium}=require('playwright');const https=require('https'),fs=require('fs'),path=require('path'),assert=require('assert');
-const PORT=G==='A'?8443:8444;let signedOut=false,feed=[],feedMode='ok',outlook='';const hits=[];
+const PORT={A:8443,B:8444,C:8445}[G];let signedOut=false,feed=[],feedMode='ok',outlook='';const hits=[];
 const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
 const pages={
  '/single':'<p>We sent a code to your email</p><form onsubmit="event.preventDefault();window.sent=c.value"><label>Verification Code <input id=c></label><label><input type=checkbox>Remember me</label><button>Verify</button></form>',
  '/split':'<p>Enter code</p>'+'<input maxlength=1 class=d>'.repeat(6),
  '/spa':'<div id=r><input name=username><input type=password name=password></div><script>setTimeout(()=>r.innerHTML="<p>Enter the code we sent to your email</p><input name=credential id=c placeholder=Code>",1500)</script>',
+ '/eight':'<p>Enter code</p>'+'<input maxlength=1 class=d>'.repeat(8),
  '/plain':'<p>Checkout</p><input name=zipcode><input name=promoCode><input name=email><input name=q placeholder="Search course code">'};
 const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.readFileSync('build-'+G+'/c.pem')},(q,s)=>{const h=q.headers.host;hits.push(h+q.url);
  if(h.startsWith('mail.google')&&q.url.includes('feed/atom')){
@@ -48,6 +49,16 @@ const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.r
  feed.unshift(mail('Code','Your code is 345678'));await p.goto('https://school.test/split');await p.waitForFunction(()=>[...document.querySelectorAll('.d')].map(x=>x.value).join('')==='345678');ok('six split boxes');
  await p.waitForTimeout(400);feed.unshift(mail('Code','Your code is 456789'));await p.goto('https://school.test/spa');await val(p,'456789');ok('single-page login, code box appears later');
  let n=hits.length;await p.goto('https://school.test/plain');await p.waitForTimeout(2500);assert(!hits.slice(n).some(h=>h.includes('mail.')));ok('zip/promo/search boxes ignored');
+ }else if(G==='C'){
+ await set({autoSubmit:false,inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});
+ // A Gmail tab that never answers, like one Chrome has frozen in the background.
+ outlook='<title>stuck</title><script>setTimeout(()=>{for(;;);},300)</script>';
+ const g=await ctx.newPage();await g.goto('https://mail.google.com/mail/u/0/').catch(()=>{});await p.bringToFront();await p.waitForTimeout(800);
+ feed=[mail('CampusID OTP','Here is your one-time use passcode for your Student CampusID: 246810')];
+ await p.goto('https://school.test/single');
+ await val(p,'246810').then(()=>ok('stuck Gmail tab does not hold up the code'),()=>console.log('FAIL stuck Gmail tab holds up the code'));
+ feed.unshift(mail('Code','Your code is 135791'));await p.goto('https://school.test/eight');await p.waitForTimeout(1500);await p.screenshot({path:'build-'+G+'/copy.png'});
+ console.log('done');process.exit(0);
  }else{
  await set({inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});await p.waitForTimeout(300);
  // Gmail feed refused -> background tab

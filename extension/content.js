@@ -64,7 +64,7 @@
   // ---- A small status note in the corner of the page ----
   let host;
   let noteTimer;
-  function note(text, { retry = false, busy = false, done = false, hideAfter = 0 } = {}) {
+  function note(text, { retry = false, copy = '', busy = false, done = false, hideAfter = 0 } = {}) {
     clearTimeout(noteTimer);
     host?.remove();
     if (!text) return;
@@ -95,6 +95,13 @@
       b.onclick = () => search(findBoxes(), 10 * 60_000);
       box.append(b);
     }
+    if (copy) {
+      const b = document.createElement('button');
+      b.textContent = 'Copy code';
+      b.style.cssText = 'font:inherit;margin-left:10px;color:#9fe5cf;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer';
+      b.onclick = () => navigator.clipboard.writeText(copy).then(() => (b.textContent = 'Copied'));
+      box.append(b);
+    }
     root.append(box);
     document.documentElement.append(host);
     if (hideAfter) noteTimer = setTimeout(() => host.remove(), hideAfter);
@@ -109,26 +116,39 @@
     handled = boxes[0];
     const started = Date.now();
     let askedToSignIn = false;
+    let saidWhy = false;
     note('Getting your code…', { busy: true });
     while (Date.now() - started < 5 * 60_000) {
       let res;
       try {
-        res = await chrome.runtime.sendMessage({ type: 'get-code', since: started - lookBack });
+        // If one check gets stuck, give up on it and ask again.
+        res = await Promise.race([
+          chrome.runtime.sendMessage({ type: 'get-code', since: started - lookBack }),
+          new Promise((r) => setTimeout(r, 12_000, null)),
+        ]);
       } catch {
         return note(''); // the extension was updated or removed
       }
       if (me !== run) return;
       if (!boxes[0].isConnected || boxes.some((el) => el.value)) return note(''); // the person typed it, or the page moved on
       if (res?.error) return note(res.error, { retry: true });
-      if (res?.code && fill(boxes, res.code)) {
-        note('Code filled in from your email.', { done: true, hideAfter: 4000 });
+      if (res?.code) {
+        const typed = fill(boxes, res.code);
+        await new Promise((r) => setTimeout(r, 100));
         await chrome.runtime.sendMessage({ type: 'used-code', code: res.code });
-        if (res.autoSubmit) setTimeout(() => submit(boxes[0]), 100);
+        // Never fail silently: if this page would not take the code, hand it to the person.
+        const kept = boxes.map((el) => el.value).join('').replace(/\D/g, '') === res.code.replace(/\D/g, '');
+        if (!typed || (!kept && boxes[0].isConnected)) return note(`Your code is ${res.code}.`, { copy: res.code });
+        note('Code filled in from your email.', { done: true, hideAfter: 4000 });
+        if (res.autoSubmit) submit(boxes[0]);
         return;
       }
       if (res?.note === 'opening' && !askedToSignIn && Date.now() - started > 15_000) {
         askedToSignIn = true;
         note('Sign in to your email in the tab that just opened, then come back here.');
+      } else if (!saidWhy && res && res.note !== 'opening' && Date.now() - started > 12_000) {
+        saidWhy = true;
+        note(res.alreadyUsed ? 'The newest code was already used. Ask this site to send a new one.' : `No new code yet. Checked ${res.count} emails, still looking…`, { busy: true });
       }
       await new Promise((r) => setTimeout(r, Date.now() - started < 60_000 ? 1000 : 4000));
       if (me !== run) return;

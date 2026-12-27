@@ -4,6 +4,8 @@
   const CANDIDATE = /(?<![\w$#.,:\/-])(?:[A-Z]-)?(\d{3}[ -]\d{3}|\d{4,8}|(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{5,8})(?![\w\/:-]|[.,]\d)/g;
   // The code comes straight after one of these: "code is 123456", "passcode: 123456".
   const LEAD_IN = /(?:code|pin|otp|password)(?:\s+(?:is|for|to|below|here)\b[^.\d]{0,40})?\s*[:\-–]?\s*$/i;
+  // Or after a longer phrase that ends in a colon: "passcode for your Student ID: 123456".
+  const LONG_LEAD_IN = /\b(?:code|pin|otp|passcode)\b(?: for| to| is)\b[^.!?\d]{0,70}:\s*$/i;
   const NOT_A_CODE = /(?:ending(?: in)?|order|invoice|ticket|case|ref(?:erence)?|student id|crn|room|call|phone|zip)\s*(?:number|no\.?|id)?\s*[:#]?\s*$/i;
 
   function extractCode(text) {
@@ -16,9 +18,9 @@
       const end = start + m[0].length;
       const before = s.slice(Math.max(0, start - 60), start);
       const after = s.slice(end, end + 30);
-      if (NOT_A_CODE.test(before)) continue;
+      const led = LEAD_IN.test(before) || LONG_LEAD_IN.test(s.slice(Math.max(0, start - 100), start));
+      if (!led && NOT_A_CODE.test(before)) continue;
       if (/\d[ )-]$/.test(before) || /^ ?-?\d{3,}/.test(after)) continue; // phone and card numbers
-      const led = LEAD_IN.test(before);
       const isYear = /^(19|20)\d\d$/.test(m[1]);
       if (isYear && !led) continue;
       const gap = Math.min(...words.map(([a, b]) => (start >= b ? start - b : Math.max(0, a - end) + 10)));
