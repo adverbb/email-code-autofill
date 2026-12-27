@@ -5,7 +5,7 @@ Some sites email you a sign-in code every single time. This Chrome extension get
 ![The extension's popup, turned off and on, and the note it shows on a sign-in page](docs/screenshot.png)
 
 - **One click to set up.** Turn it on once for each site.
-- **Fast.** It checks for the code every second while the page is waiting.
+- **Fast.** It looks for the code more than twice a second at first, and does nothing on sites you haven't turned on.
 - **Private.** There is no server and no tracking. Your mail never leaves your browser.
 - **No Gmail tab needed.** It uses the Gmail sign-in you already have in Chrome.
 

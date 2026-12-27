@@ -83,7 +83,7 @@ const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.r
  await sw.evaluate(()=>chrome.storage.session.clear());
  // Gmail hiccups must not open a tab
  feed=[];
- await p.goto('https://school.test/campus');await p.waitForTimeout(300);status=500;await p.waitForTimeout(1300);status=200;feed=[otp('757575')];await sentIs('757575');assert(!ctx.pages().some(x=>x.url().includes('mail.google')));ok('short Gmail error: no tab opened');
+ await p.goto('https://school.test/campus');await p.waitForTimeout(300);status=500;await p.waitForTimeout(1500);status=200;feed=[otp('757575')];await sentIs('757575');assert(!ctx.pages().some(x=>x.url().includes('mail.google')));ok('short Gmail error: no tab opened');
  // The person opened the email themselves, so it is no longer unread
  feed=[];const t=new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
  outlook=`<div data-message-id="#msg-f:1"><span email="no-reply@school.test">School</span><span class=g3>${t} (0 minutes ago)</span><div>Your one-time passcode: 868686</div></div>`;

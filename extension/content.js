@@ -22,21 +22,35 @@
       .replace(/([a-z])([A-Z])/g, '$1 $2');
   }
 
+  // Reading a page's visible text is slow, so keep it for a second.
+  let pageText = '';
+  let pageTextAt = -Infinity;
+  function readPage() {
+    if (performance.now() - pageTextAt > 1000) {
+      pageText = document.body.innerText;
+      pageTextAt = performance.now();
+    }
+    return pageText;
+  }
+
   // Returns the empty box(es) for the code, or null.
   function findBoxes() {
-    const inputs = [...document.querySelectorAll('input')].filter((el) => editable(el) && visible(el));
-    const single = inputs.filter((el) => el.maxLength === 1);
+    // Checking whether a box is visible makes the browser lay out the page, so that comes last.
+    const inputs = [...document.querySelectorAll('input')].filter(editable);
+    let single = inputs.filter((el) => el.maxLength === 1);
+    if (single.length >= 4) single = single.filter(visible);
     if (single.length >= 4 && single.length <= 8) return single.every((el) => !el.value) ? single : null;
-    let pageHint = null;
     for (const el of inputs) {
       if (el.value) continue;
-      if (/one-time-code/.test(el.autocomplete)) return [el];
+      if (/one-time-code/.test(el.autocomplete)) {
+        if (visible(el)) return [el];
+        continue;
+      }
       const about = describe(el);
       if (NOT_CODE.test(about)) continue;
-      if (STRONG.test(about)) return [el];
-      if (el.type === 'password' || !WEAK.test(about)) continue;
-      pageHint ??= PAGE_HINT.test(document.body.innerText);
-      if (pageHint) return [el];
+      const strong = STRONG.test(about);
+      if (!strong && (el.type === 'password' || !WEAK.test(about))) continue;
+      if (visible(el) && (strong || PAGE_HINT.test(readPage()))) return [el];
     }
     return null;
   }
@@ -112,6 +126,9 @@
   }
 
   // ---- Looking for the code ----
+  // Most codes come within half a minute, so look most often then.
+  const pause = (waited) => (waited < 30_000 ? 400 : waited < 60_000 ? 1000 : 4000);
+
   let run = 0;
   let handled = null;
   async function search(boxes, lookBack = 45_000) {
@@ -146,7 +163,7 @@
       if (res?.error) return note(res.error, { retry: true });
       if (res?.code) {
         const typed = fill(boxes, res.code);
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 30)); // lets the page react to the typing
         await chrome.runtime.sendMessage({ type: 'used-code', code: res.code, until: res.until, pressed: res.autoSubmit });
         // Never fail silently: if this page would not take the code, hand it to the person.
         const kept = boxes.map((el) => el.value).join('').replace(/\D/g, '') === res.code.replace(/\D/g, '');
@@ -165,25 +182,27 @@
         saidWhy = true;
         note(res.alreadyUsed ? 'Waiting for a new code to arrive…' : res.note === 'feed' ? 'No new code yet, still looking…' : 'No new code yet, still looking… Check your junk folder too.', { busy: true });
       }
-      await new Promise((r) => setTimeout(r, Date.now() - started < 60_000 ? 1000 : 4000));
+      await new Promise((r) => setTimeout(r, pause(Date.now() - started)));
       if (me !== run) return;
     }
     note('No code arrived yet.', { retry: true });
   }
 
   let pending;
+  let quiet = 0; // checks in a row that found no code box: a busy page is then checked less often
   function check(atStart) {
     pending = undefined;
     const boxes = findBoxes();
+    quiet = boxes ? 0 : quiet + 1;
     if (boxes && boxes[0] !== handled) {
-      const page = document.body.innerText;
+      const page = readPage();
       if (NOT_EMAIL.test(page) && !/e-?mail/i.test(page)) return;
       // The email can be sent just before the page opens, and this script may start long after that
       // when the person has only now turned the site on.
       search(boxes, atStart === true ? Date.now() - performance.timeOrigin + 45_000 : undefined);
     }
   }
-  new MutationObserver(() => (pending ??= setTimeout(check, 100))).observe(document.documentElement, {
+  new MutationObserver(() => (pending ??= setTimeout(check, quiet > 20 ? 400 : 100))).observe(document.documentElement, {
     childList: true,
     subtree: true,
     attributes: true,

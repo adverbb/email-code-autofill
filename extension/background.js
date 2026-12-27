@@ -22,7 +22,7 @@ async function doSync() {
   if (stale.length) await chrome.scripting.unregisterContentScripts({ ids: stale });
   for (const origin of wanted.filter((o) => !registered.some((s) => s.id === o))) {
     await chrome.scripting.registerContentScripts([
-      { id: origin, matches: [origin + '/*'], js: ['content.js'], allFrames: true, runAt: 'document_idle' },
+      { id: origin, matches: [origin + '/*'], js: ['content.js'], allFrames: true, runAt: 'document_end' },
     ]);
     // Start on pages that are already open, so no reload is needed.
     for (const tab of await chrome.tabs.query({ url: origin + '/*' })) {
@@ -31,7 +31,11 @@ async function doSync() {
   }
 }
 
-chrome.runtime.onInstalled.addListener(syncSites);
+// An update may change how the fill script is set up, so register every site afresh.
+chrome.runtime.onInstalled.addListener(async () => {
+  await chrome.scripting.unregisterContentScripts().catch(() => {});
+  syncSites();
+});
 chrome.runtime.onStartup.addListener(syncSites);
 chrome.permissions.onAdded.addListener(syncSites);
 chrome.permissions.onRemoved.addListener(syncSites);
@@ -124,9 +128,13 @@ async function closeOpenedTab() {
 }
 
 // Reads new mail. `pick` finds a usable code in a list of messages.
-let misses = 0; // times in a row that Gmail could not be read
+let failingSince = 0; // when Gmail stopped answering, or 0 while it works
 
-async function readInbox(inbox, since, sender, pick, alsoSpam) {
+// The unread list is quick to read and is checked every time. The places that seldom have the code
+// (an open Gmail tab, and spam) cost more, so after the first second they are checked every 3 seconds.
+let lastWideLook = 0;
+
+async function readInbox(inbox, since, sender, pick, waited = 0) {
   if (!navigator.onLine) return { messages: [], note: 'offline' };
   if (inbox.kind !== 'gmail') return readInboxTab(inbox, true);
   const options = {
@@ -136,12 +144,15 @@ async function readInbox(inbox, since, sender, pick, alsoSpam) {
     looksLikeCode: Codes.looksLikeCode,
   };
   const gmail = await Gmail.readGmail(inbox.account, options).catch(() => null);
-  misses = gmail ? 0 : misses + 1;
+  if (gmail) failingSince = 0;
+  else failingSince ||= Date.now();
   if (gmail && pick(gmail.messages)) return { ...gmail, note: 'feed' };
   // Mail that was already opened is not in the list above, so also look at a Gmail tab if there is one.
   // If Gmail keeps failing, open a tab: the person may need to sign in.
-  const tab = await readInboxTab(inbox, misses >= 3);
-  if (gmail && alsoSpam && !pick(tab.messages)) {
+  if (gmail && waited > 1000 && Date.now() - lastWideLook < 3000) return { ...gmail, note: 'feed' };
+  lastWideLook = Date.now();
+  const tab = await readInboxTab(inbox, !gmail && Date.now() - failingSince > 2000);
+  if (gmail && waited > 4000 && !pick(tab.messages)) {
     const spam = await Gmail.readGmail(inbox.account, { ...options, folder: 'spam' }).catch(() => null);
     if (spam && pick(spam.messages)) return { ...spam, note: 'spam' };
   }
@@ -189,7 +200,7 @@ async function handle(msg, sender) {
     const from = site.sender || '';
     const used = await usedCodes();
     const pick = (messages) => Codes.pickCode(messages, { since, used, sender: from });
-    const { messages, count, note } = await readInbox(inbox, since, from, pick, Number(msg.waited) > 4000);
+    const { messages, count, note } = await readInbox(inbox, since, from, pick, Number(msg.waited) || 0);
     const hit = pick(messages);
     if (hit) {
       // Stop pressing the button if codes keep being refused, so the person is not locked out.

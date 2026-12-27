@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Email Code Autofill",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Fills in emailed sign-in codes on the sites you choose, by reading them from your own inbox in this browser.",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "scripting", "activeTab"],
