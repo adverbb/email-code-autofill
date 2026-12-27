@@ -10,18 +10,22 @@ const G=process.argv[2];
   require('child_process').execSync(`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${b}/k.pem -out ${b}/c.pem -days 2 -subj /CN=test`,{stdio:'ignore'});
 }
 const {chromium}=require('playwright');const https=require('https'),fs=require('fs'),path=require('path'),assert=require('assert');
-const PORT={A:8443,B:8444,C:8445}[G];let signedOut=false,feed=[],feedMode='ok',outlook='';const hits=[];
+const PORT={A:8443,B:8444,C:8445,D:8446}[G];let signedOut=false,feed=[],feedMode='ok',outlook='';const hits=[];
+let prints=0;const ids=new Map();const idOf=m=>{if(!ids.has(m))ids.set(m,(0x1a2b00000000+ids.size).toString(16));return ids.get(m)};
 const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
 const pages={
  '/single':'<p>We sent a code to your email</p><form onsubmit="event.preventDefault();window.sent=c.value"><label>Verification Code <input id=c></label><label><input type=checkbox>Remember me</label><button>Verify</button></form>',
  '/split':'<p>Enter code</p>'+'<input maxlength=1 class=d>'.repeat(6),
  '/spa':'<div id=r><input name=username><input type=password name=password></div><script>setTimeout(()=>r.innerHTML="<p>Enter the code we sent to your email</p><input name=credential id=c placeholder=Code>",1500)</script>',
+ '/campus':'<h1>Multi-factor login required</h1><p>A One Time Passcode (OTP) was delivered to the alternate email address you provided.</p><p>Please enter the OTP. (Note: It may take 1 to 2 minutes for delivery)</p><form onsubmit="event.preventDefault();window.sent=c.value"><label for=u>Username</label><input id=u name=Ecom_User_ID readonly value="me@my.school.test"><label for=c>2nd Factor / One Time Passcode</label><input id=c type=password name=nffc autocomplete=off><button type=button aria-label="Show">👁</button><a href="#opt">One Time Passcode(OTP) Options</a><label><input type=checkbox id=rem>Remember this device?</label><button type=button onclick="window.cancelled=1">Cancel</button><button>Login</button></form>',
  '/eight':'<p>Enter code</p>'+'<input maxlength=1 class=d>'.repeat(8),
  '/plain':'<p>Checkout</p><input name=zipcode><input name=promoCode><input name=email><input name=q placeholder="Search course code">'};
 const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.readFileSync('build-'+G+'/c.pem')},(q,s)=>{const h=q.headers.host;hits.push(h+q.url);
  if(h.startsWith('mail.google')&&q.url.includes('feed/atom')){
   if(feedMode==='401'){s.writeHead(401,{'WWW-Authenticate':'Basic realm="New mail feed"'});return s.end('no')}
-  return s.end('<?xml version="1.0"?><feed><title>Gmail</title>'+feed.map(e=>`<entry><title>${esc(e.t)}</title><summary>${esc(e.s)}</summary><modified>${e.d}</modified><issued>${e.d}</issued><author><name>School</name><email>no-reply@school.test</email></author></entry>`).join('')+'</feed>')}
+  return s.end('<?xml version="1.0"?><feed><title>Gmail</title>'+feed.map(e=>{const l=e.msgs?e.msgs[0]:e,z=e.msgs?e.msgs.at(-1):e;return `<entry><title>${esc(l.t)}</title><summary>${esc(l.s)}</summary><link rel="alternate" href="http://mail.google.com/mail/u/0?account_id=x&amp;message_id=${idOf(z)}&amp;view=conv&amp;extsrc=atom"/><modified>${z.d}</modified><issued>${z.d}</issued><author><name>School</name><email>no-reply@school.test</email></author></entry>`}).join('')+'</feed>')}
+ if(h.startsWith('mail.google')&&q.url.includes('view=pt')){prints++;const id=q.url.match(/th=([0-9a-f]+)/)[1];const e=feed.find(e=>idOf(e.msgs?e.msgs.at(-1):e)===id);let prev='';
+  return s.end('<title>Gmail - x</title>'+(e.msgs||[e]).map(m=>{const b=m.s===prev?'[Quoted text hidden]':esc(m.s);prev=m.s;return `<table><tr><td>School &lt;no-reply@school.test&gt;</td><td>Sun, Dec 27, 2026 at 1:3${1} AM</td></tr><tr><td>${b}</td></tr></table>`}).join(''))}
  if(h.startsWith('mail.google')&&signedOut){s.writeHead(302,{location:'https://accounts.google.com/x'});return s.end()}
  s.setHeader('content-type','text/html');
  if(h.startsWith('mail.google')||h.startsWith('outlook'))return s.end(outlook);
@@ -49,6 +53,19 @@ const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.r
  feed.unshift(mail('Code','Your code is 345678'));await p.goto('https://school.test/split');await p.waitForFunction(()=>[...document.querySelectorAll('.d')].map(x=>x.value).join('')==='345678');ok('six split boxes');
  await p.waitForTimeout(400);feed.unshift(mail('Code','Your code is 456789'));await p.goto('https://school.test/spa');await val(p,'456789');ok('single-page login, code box appears later');
  let n=hits.length;await p.goto('https://school.test/plain');await p.waitForTimeout(2500);assert(!hits.slice(n).some(h=>h.includes('mail.')));ok('zip/promo/search boxes ignored');
+ }else if(G==='D'){
+ // The school's own case: every login adds an email to one conversation.
+ await set({inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});
+ const otp=c=>mail('CampusID OTP','Here is your one-time use passcode for your Student CampusID: '+c);
+ const login=async(code,n)=>{await p.goto('https://school.test/campus');await p.waitForTimeout(1500);assert.equal(await p.inputValue('#c'),'',n+': filled something before the email came');
+  thread.msgs=[...thread.msgs,otp(code)];feed=[thread];const t=Date.now();await p.waitForFunction(()=>window.sent,null,{timeout:9000});
+  assert.equal(await p.evaluate(()=>window.sent),code);assert(!await p.evaluate(()=>window.cancelled));ok(`${n} (${Date.now()-t} ms, Login pressed, Cancel not)`);await p.waitForTimeout(500)};
+ const thread={msgs:[]};
+ await login('411111','1st login');await login('237000','2nd login, new code in same conversation');await login('237000','3rd login, same code sent again');await login('590123','4th login, another new code');
+ // Fresh install with an old conversation: must wait for the new email.
+ await sw.evaluate(()=>chrome.storage.session.clear());thread.msgs=[{...otp('411111'),d:new Date(Date.now()-3*60000).toISOString()}];feed=[thread];await login('777888','fresh install, old code in conversation');
+ // Slow delivery, past the first minute
+ const n=prints;await p.goto('https://school.test/campus');await p.waitForTimeout(13500);await p.screenshot({path:'build-'+G+'/wait.png'});thread.msgs=[...thread.msgs,otp('606060')];await p.waitForFunction(()=>window.sent==='606060',null,{timeout:9000});ok('email 14 seconds late; emails opened: '+(prints-n));
  }else if(G==='C'){
  await set({autoSubmit:false,inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});
  // A Gmail tab that never answers, like one Chrome has frozen in the background.

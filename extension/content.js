@@ -55,10 +55,13 @@
 
   function submit(box) {
     const scope = box.form || document;
-    const buttons = [...scope.querySelectorAll('button, input[type="submit"]')].filter((b) => !b.disabled && visible(b));
-    const label = (b) => (b.value || b.textContent || '').trim();
-    const go = buttons.find((b) => /^(verify|continue|submit|next|sign ?in|log ?in|confirm)\b/i.test(label(b)));
-    (go || (box.form && buttons.find((b) => b.type === 'submit' && !/resend|cancel|back/i.test(label(b)))))?.click();
+    const label = (b) => (b.value || b.textContent || b.getAttribute('aria-label') || '').trim();
+    const buttons = [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')].filter(
+      (b) => !b.disabled && visible(b) && /^(verify|continue|submit|next|sign ?in|log ?in|confirm)( code| and continue)?$/i.test(label(b)),
+    );
+    const real = buttons.find((b) => !b.matches('a')) || buttons[0];
+    if (real) real.click();
+    else box.form?.requestSubmit();
   }
 
   // ---- A small status note in the corner of the page ----
@@ -110,7 +113,7 @@
   // ---- Looking for the code ----
   let run = 0;
   let handled = null;
-  async function search(boxes, lookBack = 90_000) {
+  async function search(boxes, lookBack = 45_000) {
     if (!boxes) return note('No empty code box found on this page.', { hideAfter: 5000 });
     const me = ++run;
     handled = boxes[0];
@@ -135,7 +138,7 @@
       if (res?.code) {
         const typed = fill(boxes, res.code);
         await new Promise((r) => setTimeout(r, 100));
-        await chrome.runtime.sendMessage({ type: 'used-code', code: res.code });
+        await chrome.runtime.sendMessage({ type: 'used-code', code: res.code, until: res.until });
         // Never fail silently: if this page would not take the code, hand it to the person.
         const kept = boxes.map((el) => el.value).join('').replace(/\D/g, '') === res.code.replace(/\D/g, '');
         if (!typed || (!kept && boxes[0].isConnected)) return note(`Your code is ${res.code}.`, { copy: res.code });
@@ -148,7 +151,7 @@
         note('Sign in to your email in the tab that just opened, then come back here.');
       } else if (!saidWhy && res && res.note !== 'opening' && Date.now() - started > 12_000) {
         saidWhy = true;
-        note(res.alreadyUsed ? 'The newest code was already used. Ask this site to send a new one.' : `No new code yet. Checked ${res.count} emails, still looking…`, { busy: true });
+        note(res.alreadyUsed ? 'Waiting for a new code to arrive…' : `No new code yet. Checked ${res.count} emails, still looking…`, { busy: true });
       }
       await new Promise((r) => setTimeout(r, Date.now() - started < 60_000 ? 1000 : 4000));
       if (me !== run) return;
@@ -157,10 +160,14 @@
   }
 
   let pending;
-  function check() {
+  function check(atStart) {
     pending = undefined;
     const boxes = findBoxes();
-    if (boxes && boxes[0] !== handled) search(boxes);
+    if (boxes && boxes[0] !== handled) {
+      // The email can be sent just before the page opens, and this script may start long after that
+      // when the person has only now turned the site on.
+      search(boxes, atStart === true ? Date.now() - performance.timeOrigin + 45_000 : undefined);
+    }
   }
   new MutationObserver(() => (pending ??= setTimeout(check, 100))).observe(document.documentElement, {
     childList: true,
@@ -173,5 +180,5 @@
     const boxes = findBoxes();
     if (boxes || window === top) search(boxes, 10 * 60_000);
   });
-  check();
+  check(true);
 })();

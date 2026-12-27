@@ -35,17 +35,22 @@
     return best;
   }
 
-  // Newest usable code from a list of { text, sender, time }.
+  const looksLikeCode = (text) => String(text).search(KEYWORD) >= 0;
+
+  // Newest usable code from a list of { text, sender, time, exact }. Times that are not exact are
+  // whole minutes, rounded down. `used` lists { code, until }: some sites send the same code again,
+  // so a used code counts again once a newer email brings it.
   function pickCode(messages, { since, used = [], sender = '' }) {
     const want = sender.trim().toLowerCase();
+    const from = (m) => (m.exact ? since : Math.floor(since / 60_000) * 60_000);
     return messages
-      .filter((m) => m.time >= since)
+      .filter((m) => m.time >= from(m))
       .filter((m) => !want || `${m.sender} ${m.text}`.toLowerCase().includes(want))
-      .map((m) => ({ time: m.time, ...extractCode(m.text) }))
-      .filter((m) => m.code && !used.includes(m.code))
+      .map((m) => ({ time: m.time, exact: !!m.exact, ...extractCode(m.text) }))
+      .filter((m) => m.code && !used.some((u) => u.code === m.code && m.time <= u.until))
       .sort((a, b) => b.time - a.time || b.score - a.score)[0] || null;
   }
 
-  root.Codes = { extractCode, pickCode };
+  root.Codes = { extractCode, pickCode, looksLikeCode };
   if (typeof module !== 'undefined') module.exports = root.Codes;
 })(globalThis);

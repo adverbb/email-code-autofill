@@ -9,4 +9,10 @@ for(const [t,c] of yes)test('finds '+c+' in '+t.slice(0,30),()=>a.equal(x(t)?.co
 for(const t of ['Your student ID: 4829131 is active. Use your PIN to sign in','Lunch at 1200 tomorrow?','Order #482913 shipped, use promo code at checkout','Spring 2026 code of conduct','Your code of conduct meeting is 12/27/2026 at 10:30','Card ending in 4829: verify your purchase of $1200.50','Verify your account by calling 661-555-0199'])test('ignores: '+t,()=>a.equal(x(t),null));
 const m=(c,time,s='school')=>({text:'Your code is '+c,sender:s,time});
 test('newest wins',()=>a.equal(pickCode([m('111111',5),m('222222',9)],{since:0}).code,'222222'));
-test('old, used and wrong-sender skipped',()=>a.equal(pickCode([m('111111',5),m('222222',9),m('333333',1),m('444444',10,'bank')],{since:3,used:['222222'],sender:'School'}).code,'111111'));
+test('old, used and wrong-sender skipped',()=>a.equal(pickCode([m('111111',5),m('222222',9),m('333333',1),m('444444',10,'bank')].map(x=>({...x,exact:true})),{since:3,used:[{code:'222222',until:9}],sender:'School'}).code,'111111'));
+test('same code in a newer email counts again',()=>a.equal(pickCode([{...m('222222',20),exact:true}],{since:0,used:[{code:'222222',until:9}]}).code,'222222'));
+const {newestWithCode}=require('../extension/gmail.js');const has=t=>!!x(t);
+const msg=(t,b)=>`<table><tr><td><b>Campus ID</b> &lt;no-reply@school.test&gt;</td><td>Sun, Dec 27, 2026 at ${t}</td></tr><tr><td>To: me@gmail.test</td></tr><tr><td>${b}</td></tr></table>`;
+const c=n=>'Here is your one-time use passcode for your Student CampusID: '+n;
+test('grouped emails: newest code wins',()=>a.equal(x(newestWithCode('<title>Gmail - OTP</title>'+msg('1:31 AM',c('111222'))+msg('1:33 AM',c('333444')),has)).code,'333444'));
+test('grouped emails: repeated code is hidden by Gmail',()=>a.equal(x(newestWithCode(msg('1:31 AM',c('111222'))+msg('1:33 AM',c('333444'))+msg('1:38 AM','[Quoted text hidden]'),has)).code,'333444'));

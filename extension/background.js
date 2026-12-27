@@ -1,4 +1,4 @@
-importScripts('codes.js');
+importScripts('codes.js', 'gmail.js');
 
 const MINUTE = 60_000;
 const PROVIDERS = {
@@ -56,36 +56,10 @@ chrome.storage.local.onChanged.addListener((c) => c.sites && syncSites());
 
 // ---- Reading the inbox ----
 
-const unescapeXml = (s) =>
-  s.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (all, dec, hex, name) => {
-    if (dec || hex) {
-      const n = parseInt(dec || hex, dec ? 10 : 16);
-      return n <= 0x10ffff ? String.fromCodePoint(n) : '';
-    }
-    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[name] ?? all;
-  });
-
-// Gmail's own feed of unread inbox mail. Works without a Gmail tab, using the browser's sign-in.
-async function readGmailFeed(account) {
-  const res = await fetch(`https://mail.google.com/mail/u/${account || 0}/feed/atom`, {
-    credentials: 'include',
-    cache: 'no-store',
-    signal: AbortSignal.timeout(8000),
-  });
-  const xml = await res.text();
-  if (!res.ok || !xml.includes('<feed')) throw new Error('feed unavailable');
-  const tag = (s, name) => unescapeXml((s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`)) || [])[1] || '');
-  return [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map(([, e]) => ({
-    text: `${tag(e, 'title')} . ${tag(e, 'summary')}`,
-    sender: `${tag(e, 'name')} ${tag(e, 'email')}`,
-    time: Math.max(Date.parse(tag(e, 'issued')) || 0, Date.parse(tag(e, 'modified')) || 0),
-  }));
-}
-
 // Runs inside the webmail tab. Returns only messages that show a time of day, meaning they came today.
 function readMessageList() {
   const rows = document.querySelectorAll(
-    'tr.zA, [role="option"], [role="row"], [role="listitem"], [data-convid], [data-test-id="message-list-item"], li',
+    'tr.zA, [role="option"], [role="row"], [role="listitem"], [data-convid], [data-test-id="message-list-item"], [data-message-id], li',
   );
   const out = [];
   for (const row of [...rows].slice(0, 60)) {
@@ -95,7 +69,7 @@ function readMessageList() {
     while (walker.nextNode()) {
       const s = walker.currentNode.data.trim();
       if (!s) continue;
-      const t = s.match(/^(\d{1,2}):(\d{2})\s?(?:([ap])\.?m\.?)?$/i);
+      const t = s.match(/^(\d{1,2}):(\d{2})\s?(?:([ap])\.?m\.?)?(?:\s*\(.*\))?$/i);
       if (!t) {
         parts.push(s);
         continue;
@@ -155,15 +129,24 @@ async function closeOpenedTab() {
   if (tab && !tab.active) await chrome.tabs.remove(tab.id).catch(() => {});
 }
 
-// Reads the inbox. `enough` says whether what was read so far will do, so slower places are skipped.
-async function readInbox(inbox, enough = () => false) {
+// Reads new mail. `pick` finds a usable code in a list of messages.
+async function readInbox(inbox, since, sender, pick) {
   if (inbox.kind !== 'gmail') return readInboxTab(inbox, true);
-  const feed = await readGmailFeed(inbox.account).catch(() => null);
-  if (feed && enough(feed)) return { messages: feed, note: 'feed' };
-  // The feed leaves out mail that was already opened, so also look at a Gmail tab if there is one.
-  // No feed means signed out, or turned off for this account: then a Gmail tab is needed.
-  const tab = await readInboxTab(inbox, !feed);
-  return { messages: [...(feed || []), ...tab.messages], note: feed ? 'feed' : tab.note };
+  const gmail = await Gmail.readGmail(inbox.account, {
+    since,
+    sender,
+    hasCode: (text) => !!Codes.extractCode(text),
+    looksLikeCode: Codes.looksLikeCode,
+  }).catch(() => null);
+  if (gmail && pick(gmail.messages)) return { ...gmail, note: 'feed' };
+  // Mail that was already opened is not in the list above, so also look at a Gmail tab if there is one.
+  // If Gmail could not be read at all, open a tab: the person may need to sign in.
+  const tab = await readInboxTab(inbox, !gmail);
+  return {
+    messages: [...(gmail?.messages || []), ...tab.messages],
+    count: (gmail?.count || 0) + tab.messages.length,
+    note: gmail ? 'feed' : tab.note,
+  };
 }
 
 // ---- Messages from the popup and from enabled sites ----
@@ -178,8 +161,8 @@ async function handle(msg, sender) {
 
   if (msg.type === 'test-inbox') {
     if (!sender.url?.startsWith(chrome.runtime.getURL('')) || !inbox) return { error: 'Choose your email first.' };
-    const { messages, note } = await readInbox(inbox);
-    return { note, count: messages.length };
+    const { messages, count, note } = await readInbox(inbox, Date.now() - 15 * MINUTE, '', () => null);
+    return { note, count: count ?? messages.length };
   }
 
   // Everything below is for the fill script, and only on sites the person turned on.
@@ -188,17 +171,18 @@ async function handle(msg, sender) {
 
   if (msg.type === 'get-code') {
     if (!inbox) return { error: 'Choose your email in the extension first.' };
-    // Mail lists show whole minutes, so round the start down. Never look back more than 15 minutes.
-    const since = Math.floor(Math.max(Number(msg.since) || 0, Date.now() - 15 * MINUTE) / MINUTE) * MINUTE;
-    const used = (await usedCodes()).map((u) => u.code);
-    const pick = (messages) => Codes.pickCode(messages, { since, used, sender: site.sender || '' });
-    const { messages, note } = await readInbox(inbox, pick);
+    const since = Math.max(Number(msg.since) || 0, Date.now() - 15 * MINUTE); // never look back further
+    const sender = site.sender || '';
+    const used = await usedCodes();
+    const pick = (messages) => Codes.pickCode(messages, { since, used, sender });
+    const { messages, count, note } = await readInbox(inbox, since, sender, pick);
     const hit = pick(messages);
-    if (hit) return { code: hit.code, autoSubmit };
-    return { note, count: messages.length, alreadyUsed: !!Codes.pickCode(messages, { since, sender: site.sender || '' }) };
+    if (hit) return { code: hit.code, until: hit.exact ? hit.time : hit.time + MINUTE, autoSubmit };
+    return { note, count: count ?? messages.length, alreadyUsed: !!Codes.pickCode(messages, { since, sender }) };
   }
   if (msg.type === 'used-code') {
-    await chrome.storage.session.set({ used: [...(await usedCodes()), { code: String(msg.code), at: Date.now() }] });
+    const entry = { code: String(msg.code), until: Number(msg.until) || Date.now(), at: Date.now() };
+    await chrome.storage.session.set({ used: [...(await usedCodes()), entry] });
     await closeOpenedTab();
     return {};
   }
