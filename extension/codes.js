@@ -1,0 +1,49 @@
+// Finds a sign-in code in the text of an email. Shared by the service worker and the tests.
+(function (root) {
+  const KEYWORD = /verif\w*|one[\s-]?time|pass\s?code|(?:security|access|login|log-in|sign[\s-]?in|authentication|confirmation)\s+code|\b2fa\b|\bmfa\b|\botp\b|\bcode\b|\bpin\b/gi;
+  const CANDIDATE = /(?<![\w$#.,:\/-])(?:[A-Z]-)?(\d{3}[ -]\d{3}|\d{4,8}|(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{5,8})(?![\w\/:-]|[.,]\d)/g;
+  // The code comes straight after one of these: "code is 123456", "passcode: 123456".
+  const LEAD_IN = /(?:code|pin|otp|password)(?:\s+(?:is|for|to|below|here)\b[^.\d]{0,40})?\s*[:\-–]?\s*$/i;
+  const NOT_A_CODE = /(?:ending(?: in)?|order|invoice|ticket|case|ref(?:erence)?|student id|crn|room|call|phone|zip)\s*(?:number|no\.?|id)?\s*[:#]?\s*$/i;
+
+  function extractCode(text) {
+    const s = String(text || '').replace(/[\u200b-\u200f\u034f\ufeff]/g, '').replace(/\s+/g, ' ');
+    const words = [...s.matchAll(KEYWORD)].map((m) => [m.index, m.index + m[0].length]);
+    if (!words.length) return null;
+    let best = null;
+    for (const m of s.matchAll(CANDIDATE)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const before = s.slice(Math.max(0, start - 60), start);
+      const after = s.slice(end, end + 30);
+      if (NOT_A_CODE.test(before)) continue;
+      if (/\d[ )-]$/.test(before) || /^ ?-?\d{3,}/.test(after)) continue; // phone and card numbers
+      const led = LEAD_IN.test(before);
+      const isYear = /^(19|20)\d\d$/.test(m[1]);
+      if (isYear && !led) continue;
+      const gap = Math.min(...words.map(([a, b]) => (start >= b ? start - b : Math.max(0, a - end) + 10)));
+      if (gap > 160) continue;
+      let score = 100 - gap / 2;
+      if (led) score += 60;
+      if (/^ (?:is your|as your)/i.test(after)) score += 60;
+      if (m[1].replace(/\D/g, '').length === 6) score += 20;
+      if (/[A-Z]/.test(m[1])) score -= 15;
+      if (!best || score > best.score) best = { code: m[1].replace(/[ -]/g, ''), score };
+    }
+    return best;
+  }
+
+  // Newest usable code from a list of { text, sender, time }.
+  function pickCode(messages, { since, used = [], sender = '' }) {
+    const want = sender.trim().toLowerCase();
+    return messages
+      .filter((m) => m.time >= since)
+      .filter((m) => !want || `${m.sender} ${m.text}`.toLowerCase().includes(want))
+      .map((m) => ({ time: m.time, ...extractCode(m.text) }))
+      .filter((m) => m.code && !used.includes(m.code))
+      .sort((a, b) => b.time - a.time || b.score - a.score)[0] || null;
+  }
+
+  root.Codes = { extractCode, pickCode };
+  if (typeof module !== 'undefined') module.exports = root.Codes;
+})(globalThis);

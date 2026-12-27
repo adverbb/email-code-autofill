@@ -1,0 +1,7 @@
+{
+  "name": "email-code-autofill",
+  "private": true,
+  "license": "MIT",
+  "scripts": { "test": "node --test test/codes.test.js && node test/e2e.js A && node test/e2e.js B" },
+  "devDependencies": { "playwright": "^1.63.0" }
+}

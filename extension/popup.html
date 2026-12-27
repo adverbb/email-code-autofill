@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Email Code Autofill</title>
+<style>
+  :root { color-scheme: light dark; --ink: #12302a; --dim: #566d66; --bg: #f4faf7; --card: #fff; --line: #cfddd7; --go: #0b6a50; --on-go: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #e6f2ed; --dim: #9cb3ab; --bg: #10201c; --card: #182c27; --line: #2f4840; --go: #72dcbc; --on-go: #0b211a; } }
+  * { box-sizing: border-box; }
+  body { width: 320px; margin: 0; padding: 20px; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+  .slots { display: flex; gap: 6px; margin-bottom: 16px; }
+  .slots i { flex: 1; height: 46px; border: 1.5px solid var(--line); border-radius: 8px; background: var(--card); display: grid; place-items: center; }
+  .slots i::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--go); transform: scale(0); }
+  .on .slots i { border-color: var(--go); }
+  .on .slots i::after { transform: scale(1); }
+  @media (prefers-reduced-motion: no-preference) {
+    .on .slots i::after { animation: pop .3s backwards cubic-bezier(.3, 1.6, .6, 1); animation-delay: calc(var(--n) * 70ms); }
+    @keyframes pop { from { transform: scale(0); } }
+  }
+  h1 { font-size: 18px; line-height: 1.3; margin: 0 0 4px; overflow-wrap: anywhere; text-wrap: balance; }
+  p { margin: 0; color: var(--dim); }
+  label { display: block; margin-top: 12px; }
+  select, input:not([type=checkbox]) { width: 100%; font: inherit; padding: 8px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; }
+  button { font: inherit; font-weight: 600; width: 100%; margin-top: 16px; padding: 11px; border: 1.5px solid var(--go); border-radius: 8px; background: var(--go); color: var(--on-go); cursor: pointer; }
+  button.quiet { background: transparent; color: var(--go); }
+  details { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+  summary { cursor: pointer; color: var(--dim); }
+  #status:not(:empty) { margin-top: 12px; }
+  :focus-visible { outline: 2px solid var(--go); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+</style>
+<body>
+<div class="slots" aria-hidden="true"><i style="--n:0"></i><i style="--n:1"></i><i style="--n:2"></i><i style="--n:3"></i><i style="--n:4"></i><i style="--n:5"></i></div>
+<h1 id="title"></h1>
+<p id="lead"></p>
+<label id="kindRow">My codes arrive in
+  <select id="kind">
+    <option value="gmail">Gmail (personal or school)</option>
+    <option value="outlook">Outlook (school or work)</option>
+    <option value="outlookPersonal">Outlook.com or Hotmail</option>
+    <option value="other">Another webmail site</option>
+  </select>
+</label>
+<label id="urlRow" hidden>Inbox address<input id="url" type="url" placeholder="https://mail.example.com/"></label>
+<button id="on">Turn on</button>
+<button id="fill" class="quiet">Fill code now</button>
+<p id="status" role="status"></p>
+<details id="settings">
+  <summary>Settings</summary>
+  <label><input id="autoSubmit" type="checkbox"> Press Continue or Verify for me</label>
+  <label id="accountRow">Google account to read
+    <select id="account"><option value="0">First (default)</option><option value="1">Second</option><option value="2">Third</option><option value="3">Fourth</option></select>
+  </label>
+  <label id="senderRow">Only use emails that mention<input id="sender" placeholder="Optional, such as your school's name"></label>
+  <button id="test" class="quiet">Check my inbox connection</button>
+  <button id="off" class="quiet">Turn off for this site</button>
+</details>
+<script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+// Runs the extension in Chromium against imitation Gmail, Outlook and login pages.
+// Usage: node e2e.js A | node e2e.js B   (see package.json; needs openssl)
+process.chdir(__dirname);
+const G=process.argv[2];
+{
+  const fs=require('fs'),b='build-'+G;
+  fs.rmSync(b,{recursive:true,force:true});fs.cpSync('../extension',b,{recursive:true});
+  // Chrome's permission prompt can't be clicked by a script, so the test copy gets access up front.
+  const m=JSON.parse(fs.readFileSync(b+'/manifest.json'));m.host_permissions=['https://*/*'];fs.writeFileSync(b+'/manifest.json',JSON.stringify(m));
+  require('child_process').execSync(`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${b}/k.pem -out ${b}/c.pem -days 2 -subj /CN=test`,{stdio:'ignore'});
+}
+const {chromium}=require('playwright');const https=require('https'),fs=require('fs'),path=require('path'),assert=require('assert');
+const PORT=G==='A'?8443:8444;let signedOut=false,feed=[],feedMode='ok',outlook='';const hits=[];
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const pages={
+ '/single':'<p>We sent a code to your email</p><form onsubmit="event.preventDefault();window.sent=c.value"><label>Verification Code <input id=c></label><label><input type=checkbox>Remember me</label><button>Verify</button></form>',
+ '/split':'<p>Enter code</p>'+'<input maxlength=1 class=d>'.repeat(6),
+ '/spa':'<div id=r><input name=username><input type=password name=password></div><script>setTimeout(()=>r.innerHTML="<p>Enter the code we sent to your email</p><input name=credential id=c placeholder=Code>",1500)</script>',
+ '/plain':'<p>Checkout</p><input name=zipcode><input name=promoCode><input name=email><input name=q placeholder="Search course code">'};
+const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.readFileSync('build-'+G+'/c.pem')},(q,s)=>{const h=q.headers.host;hits.push(h+q.url);
+ if(h.startsWith('mail.google')&&q.url.includes('feed/atom')){
+  if(feedMode==='401'){s.writeHead(401,{'WWW-Authenticate':'Basic realm="New mail feed"'});return s.end('no')}
+  return s.end('<?xml version="1.0"?><feed><title>Gmail</title>'+feed.map(e=>`<entry><title>${esc(e.t)}</title><summary>${esc(e.s)}</summary><modified>${e.d}</modified><issued>${e.d}</issued><author><name>School</name><email>no-reply@school.test</email></author></entry>`).join('')+'</feed>')}
+ if(h.startsWith('mail.google')&&signedOut){s.writeHead(302,{location:'https://accounts.google.com/x'});return s.end()}
+ s.setHeader('content-type','text/html');
+ if(h.startsWith('mail.google')||h.startsWith('outlook'))return s.end(outlook);
+ s.end('<!doctype html><body>'+(pages[q.url]||'home'))}).listen(PORT);
+(async()=>{
+ const ext=path.resolve('build-'+G);
+ const ctx=await chromium.launchPersistentContext(fs.mkdtempSync('/tmp/p'),{channel:'chromium',headless:true,ignoreHTTPSErrors:true,args:['--no-proxy-server','--ignore-certificate-errors','--host-resolver-rules=MAP *:443 127.0.0.1:'+PORT,'--disable-extensions-except='+ext,'--load-extension='+ext]});
+ const sw=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker');
+ const set=o=>sw.evaluate(o=>chrome.storage.local.set(o),o);
+ const mail=(t,s,ago=0)=>({t,s,d:new Date(Date.now()-ago).toISOString()});
+ const ok=n=>console.log('PASS',n);
+ const val=(p,v,sel='#c')=>p.waitForFunction(([s,v])=>document.querySelector(s)?.value===v,[sel,v],{timeout:12000});
+ const p=await ctx.newPage();
+ if(G==='A'){
+ await p.goto('https://school.test/single');await p.waitForTimeout(1500);
+ assert(!hits.some(h=>h.includes('mail.google')));ok('off site does nothing');
+ await set({autoSubmit:false,inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});
+ feed=[mail('Your verification code','Your code is 999999',20*60000)];
+ await p.waitForTimeout(4000);assert.equal(await p.inputValue('#c'),'');await p.screenshot({path:'build-'+G+'/busy.png'});ok('20-minute-old code ignored');
+ const t0=Date.now();feed.unshift(mail('School sign-in','Hi & welcome, your verification code is 482913. Expires soon'));
+ await val(p,'482913');console.log('ms from email arriving to filled:',Date.now()-t0);assert.equal(await p.evaluate(()=>window.sent),undefined);ok('fills when mail arrives, already-open page, no auto submit');
+ assert(!ctx.pages().some(x=>x.url().includes('mail.google')));ok('no Gmail tab opened');
+ await p.waitForTimeout(500);await p.reload();await p.waitForTimeout(4500);assert.equal(await p.inputValue('#c'),'');ok('used code not refilled');
+ await set({autoSubmit:true});feed.unshift(mail('Code','Your code is 222333'));await val(p,'222333');await p.waitForFunction(()=>window.sent==='222333');ok('auto submit option');
+ feed.unshift(mail('Code','Your code is 345678'));await p.goto('https://school.test/split');await p.waitForFunction(()=>[...document.querySelectorAll('.d')].map(x=>x.value).join('')==='345678');ok('six split boxes');
+ await p.waitForTimeout(400);feed.unshift(mail('Code','Your code is 456789'));await p.goto('https://school.test/spa');await val(p,'456789');ok('single-page login, code box appears later');
+ let n=hits.length;await p.goto('https://school.test/plain');await p.waitForTimeout(2500);assert(!hits.slice(n).some(h=>h.includes('mail.')));ok('zip/promo/search boxes ignored');
+ }else{
+ await set({inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});await p.waitForTimeout(300);
+ // Gmail feed refused -> background tab
+ feedMode='401';const now=new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
+ outlook=`<table><tr class=zA><td><span email="no-reply@school.test">School</span></td><td>Verification code - Your code is 567890</td><td><span title="x"><span>${now}</span></span></td></tr><tr class=zA><td>Bank</td><td>Your code is 111222</td><td><span>Dec 20</span></td></tr></table>`;
+ await p.goto('https://school.test/single');await val(p,'567890');ok('feed refused: falls back to background Gmail tab');
+ await p.waitForTimeout(500);assert(!ctx.pages().some(x=>x.url().includes('mail.google')));ok('opened tab is closed after filling');
+ signedOut=true;await p.goto('https://school.test/single');await p.waitForTimeout(18000);assert.equal(ctx.pages().filter(x=>x.url().includes('accounts.google')).length,1);ok('signed out: one tab only, no repeat tabs');
+ await set({inbox:{kind:'outlook'}});
+ outlook=`<div role=listbox><div role=option><span title="no-reply@school.test">School</span><span>Verification code</span><span>${now}</span><span>Your code is 678901</span></div></div>`;
+ await p.waitForTimeout(400);await p.goto('https://school.test/single');await val(p,'678901');ok('Outlook-style list in background tab');
+ // popup
+ const id=sw.url().split('/')[2];const errs=[];await p.bringToFront();
+ const show=async(f,tabUrl)=>{const pop=await ctx.newPage();pop.on('pageerror',e=>errs.push(e.message));await pop.addInitScript(u=>{const q=chrome.tabs.query;chrome.tabs.query=async()=>[{id:1,url:u}]},tabUrl);await pop.setViewportSize({width:320,height:f==='on'?640:400});await pop.goto(`chrome-extension://${id}/popup.html`);await pop.waitForTimeout(900);return pop};
+ let pop=await show('off','https://new.test/login');assert(await pop.isVisible('#on'));await pop.screenshot({path:'build-'+G+'/off.png'});await pop.click('#on');await pop.waitForTimeout(500);assert.match(await pop.textContent('#title'),/by themselves/);ok('popup: one click turns a site on');
+ const reg=await sw.evaluate(()=>chrome.scripting.getRegisteredContentScripts());assert(reg.some(r=>r.id==='https://new.test'));
+ await pop.click('summary');await pop.click('#test');await pop.waitForTimeout(1500);console.log('inbox check says:',await pop.textContent('#status'));await pop.setViewportSize({width:320,height:640});await pop.screenshot({path:'build-'+G+'/on.png'});
+ pop=await show('none','chrome://newtab/');assert(!await pop.isVisible('#on'));await pop.screenshot({path:'build-'+G+'/none.png'});assert.deepEqual(errs,[]);ok('popup: no script errors');
+ }
+ await ctx.close();srv.close();
+})().catch(e=>{console.error('FAIL',e);process.exit(1)});
