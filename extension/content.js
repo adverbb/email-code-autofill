@@ -3,10 +3,13 @@
   if (globalThis.__emailCodeAutofill) return;
   globalThis.__emailCodeAutofill = true;
 
-  const STRONG = /one[\s_-]?time|\botp|otp\b|passcode|verif\w*[\s_-]*(?:code|pin|token)|(?:security|access|auth\w*|login|sign[\s_-]?in|confirm\w*|email)[\s_-]*(?:code|pin)|2fa|mfa|two[\s_-]?factor|tfa/i;
+  const STRONG = /one[\s_-]?time|\botp|otp\b|passcode|verif\w*[\s_-]*(?:code|pin|token)|(?:security|access|auth\w*|login|sign[\s_-]?in|confirm\w*|email)[\s_-]*(?:code|pin)|2fa|mfa|two[\s_-]?factor|tfa|c[oó]digo|codice|bestätigungscode|код|验证码|驗證碼|コード|인증/i;
   const WEAK = /code|\bpin\b|token/i;
-  const NOT_CODE = /zip|postal|post[\s_-]?code|promo|coupon|discount|gift|voucher|country|area[\s_-]?code|search|captcha|phone|course|class|cvv|cvc/i;
+  const NOT_CODE = /zip|postal|post[\s_-]?code|promo|coupon|discount|gift|voucher|country|area[\s_-]?code|search|captcha|phone|course|class|cvv|cvc|c[oó]digo postal|backup|recovery/i;
   const PAGE_HINT = /(?:code|pin|passcode)[\s\S]{0,120}(?:e-?mail|sent)|(?:e-?mail|sent)[\s\S]{0,120}(?:code|pin|passcode)|verification code|enter (?:the|your) code/i;
+
+  // The code went to a phone or an app, so no email is coming.
+  const NOT_EMAIL = /authenticat(?:or|ion) app|text message|\bsms\b|texted|sent to your phone|phone (?:number )?ending/i;
 
   const visible = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getBoundingClientRect().width > 4;
   const editable = (el) => !el.disabled && !el.readOnly && /^(text|tel|number|password|)$/.test(el.getAttribute('type')?.toLowerCase() ?? '');
@@ -57,7 +60,7 @@
     const scope = box.form || document;
     const label = (b) => (b.value || b.textContent || b.getAttribute('aria-label') || '').trim();
     const buttons = [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')].filter(
-      (b) => !b.disabled && visible(b) && /^(verify|continue|submit|next|sign ?in|log ?in|confirm)( code| and continue)?$/i.test(label(b)),
+      (b) => !b.disabled && visible(b) && /^(verify|continue|submit|next|sign ?in|log ?in|confirm|verificar|continuar|iniciar sesi[oó]n|entrar|vérifier|continuer|weiter|anmelden|bestätigen)( code| and continue)?$/i.test(label(b)),
     );
     const real = buttons.find((b) => !b.matches('a')) || buttons[0];
     if (real) real.click();
@@ -67,7 +70,7 @@
   // ---- A small status note in the corner of the page ----
   let host;
   let noteTimer;
-  function note(text, { retry = false, copy = '', busy = false, done = false, hideAfter = 0 } = {}) {
+  function note(text, { retry = false, copy = '', busy = false, hideAfter = 0 } = {}) {
     clearTimeout(noteTimer);
     host?.remove();
     if (!text) return;
@@ -78,19 +81,6 @@
     box.setAttribute('role', 'status');
     box.style.cssText = 'font:14px/1.4 system-ui,sans-serif;background:#16302b;color:#fff;padding:10px 14px;border-radius:8px;max-width:340px;box-shadow:0 4px 16px #0004';
     box.textContent = text;
-    if (busy || done) {
-      // Six dots like the code boxes: they ripple while looking and light up when filled.
-      const dots = document.createElement('span');
-      dots.style.cssText = 'display:inline-flex;gap:5px;margin-right:10px;vertical-align:middle';
-      const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      for (let i = 0; i < 6; i++) {
-        const dot = document.createElement('span');
-        dot.style.cssText = `width:7px;height:7px;border-radius:50%;background:#72dcbc;opacity:${busy ? 0.35 : 1}`;
-        if (busy && !still) dot.animate({ opacity: [0.25, 1, 0.25] }, { duration: 1200, delay: i * 120, iterations: Infinity });
-        dots.append(dot);
-      }
-      box.prepend(dots);
-    }
     if (retry) {
       const b = document.createElement('button');
       b.textContent = 'Try again';
@@ -105,6 +95,17 @@
       b.onclick = () => navigator.clipboard.writeText(copy).then(() => (b.textContent = 'Copied'));
       box.append(b);
     }
+    if (busy || retry || copy) {
+      const x = document.createElement('button');
+      x.textContent = '×';
+      x.setAttribute('aria-label', 'Stop and close');
+      x.style.cssText = 'font:18px/1 system-ui;margin-left:12px;color:#fff;background:none;border:0;padding:0 2px;cursor:pointer;vertical-align:middle';
+      x.onclick = () => {
+        run++; // stops the search
+        note('');
+      };
+      box.append(x);
+    }
     root.append(box);
     document.documentElement.append(host);
     if (hideAfter) noteTimer = setTimeout(() => host.remove(), hideAfter);
@@ -117,16 +118,24 @@
     if (!boxes) return note('No empty code box found on this page.', { hideAfter: 5000 });
     const me = ++run;
     handled = boxes[0];
-    const started = Date.now();
+    const opened = Date.now();
+    let started = opened; // moves on while the page is hidden, so waiting there does not count
     let askedToSignIn = false;
     let saidWhy = false;
-    note('Getting your code…', { busy: true });
+    note('Getting the code from your email…', { busy: true });
     while (Date.now() - started < 5 * 60_000) {
+      // Only the page the person is looking at may take a code, not an old one left in another tab.
+      if (document.hidden) {
+        const left = Date.now();
+        await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
+        started += Date.now() - left;
+        if (me !== run) return;
+      }
       let res;
       try {
         // If one check gets stuck, give up on it and ask again.
         res = await Promise.race([
-          chrome.runtime.sendMessage({ type: 'get-code', since: started - lookBack }),
+          chrome.runtime.sendMessage({ type: 'get-code', since: opened - lookBack, waited: Date.now() - started }),
           new Promise((r) => setTimeout(r, 12_000, null)),
         ]);
       } catch {
@@ -138,20 +147,23 @@
       if (res?.code) {
         const typed = fill(boxes, res.code);
         await new Promise((r) => setTimeout(r, 100));
-        await chrome.runtime.sendMessage({ type: 'used-code', code: res.code, until: res.until });
+        await chrome.runtime.sendMessage({ type: 'used-code', code: res.code, until: res.until, pressed: res.autoSubmit });
         // Never fail silently: if this page would not take the code, hand it to the person.
         const kept = boxes.map((el) => el.value).join('').replace(/\D/g, '') === res.code.replace(/\D/g, '');
         if (!typed || (!kept && boxes[0].isConnected)) return note(`Your code is ${res.code}.`, { copy: res.code });
-        note('Code filled in from your email.', { done: true, hideAfter: 4000 });
+        note(res.note === 'spam' ? 'Code filled in from your spam folder.' : 'Code filled in from your email.', { hideAfter: 4000 });
         if (res.autoSubmit) submit(boxes[0]);
         return;
       }
-      if (res?.note === 'opening' && !askedToSignIn && Date.now() - started > 15_000) {
+      if (res?.note === 'offline') {
+        note('You are offline. Waiting for the connection…', { busy: true });
+        saidWhy = false;
+      } else if (res?.note === 'opening' && !askedToSignIn && Date.now() - started > 15_000) {
         askedToSignIn = true;
         note('Sign in to your email in the tab that just opened, then come back here.');
       } else if (!saidWhy && res && res.note !== 'opening' && Date.now() - started > 12_000) {
         saidWhy = true;
-        note(res.alreadyUsed ? 'Waiting for a new code to arrive…' : `No new code yet. Checked ${res.count} emails, still looking…`, { busy: true });
+        note(res.alreadyUsed ? 'Waiting for a new code to arrive…' : res.note === 'feed' ? 'No new code yet, still looking…' : 'No new code yet, still looking… Check your junk folder too.', { busy: true });
       }
       await new Promise((r) => setTimeout(r, Date.now() - started < 60_000 ? 1000 : 4000));
       if (me !== run) return;
@@ -164,6 +176,8 @@
     pending = undefined;
     const boxes = findBoxes();
     if (boxes && boxes[0] !== handled) {
+      const page = document.body.innerText;
+      if (NOT_EMAIL.test(page) && !/e-?mail/i.test(page)) return;
       // The email can be sent just before the page opens, and this script may start long after that
       // when the person has only now turned the site on.
       search(boxes, atStart === true ? Date.now() - performance.timeOrigin + 45_000 : undefined);

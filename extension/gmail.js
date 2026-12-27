@@ -9,17 +9,20 @@
       return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[name] ?? all;
     });
 
+  let pausedUntil = 0; // set when Gmail says we ask too often
   async function get(url) {
+    if (Date.now() < pausedUntil) throw new Error('waiting for Gmail');
     const res = await fetch(url, { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    if (res.status === 429) pausedUntil = Date.now() + 30_000;
     if (!res.ok) throw new Error(`Gmail answered ${res.status}`);
     return res.text();
   }
   const home = (account) => `https://mail.google.com/mail/u/${account || 0}/`;
 
-  // The unread inbox, newest first. One entry is a whole conversation: `time` is its newest message,
+  // Unread mail in the inbox, or in spam, newest first. One entry is a whole conversation: `time` is its newest message,
   // but `preview` can be its OLDEST one. So never take a code from `preview`.
-  async function readFeed(account) {
-    const xml = await get(home(account) + 'feed/atom');
+  async function readFeed(account, folder = 'inbox') {
+    const xml = await get(home(account) + (folder === 'spam' ? 'feed/atom/spam' : 'feed/atom'));
     if (!xml.includes('<feed')) throw new Error('not signed in');
     const tag = (s, name) => unescapeXml((s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`)) || [])[1] || '');
     return [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].map(([, e]) => ({
@@ -42,8 +45,8 @@
   const read = new Map(); // message id -> text, so each email is opened once
 
   // Conversations with something new since `since`, each with the text of its newest message.
-  async function readGmail(account, { since, sender = '', hasCode, looksLikeCode }) {
-    const feed = await readFeed(account);
+  async function readGmail(account, { since, sender = '', folder = 'inbox', hasCode, looksLikeCode }) {
+    const feed = await readFeed(account, folder);
     const fresh = feed
       .filter((e) => e.id && e.time >= since && looksLikeCode(e.preview))
       .filter((e) => `${e.sender} ${e.preview}`.toLowerCase().includes(sender.toLowerCase()))
@@ -53,7 +56,7 @@
       fresh.map(async (e) => {
         const key = `${account}/${e.id}`;
         if (!read.has(key)) {
-          const text = newestWithCode(await get(`${home(account)}?ui=2&view=pt&search=all&th=${e.id}`), hasCode);
+          const text = newestWithCode(await get(`${home(account)}?ui=2&view=pt&search=${folder === 'spam' ? 'spam' : 'all'}&th=${e.id}`), hasCode);
           if (read.size > 50) read.clear();
           if (text) read.set(key, text);
         }
@@ -63,6 +66,17 @@
     return { messages: messages.filter((m) => m.text), count: feed.length };
   }
 
-  root.Gmail = { readGmail, readFeed, newestWithCode };
+  // The addresses signed in to Gmail in this browser, in Gmail's own order.
+  async function accounts() {
+    const names = await Promise.all(
+      [0, 1, 2, 3, 4, 5].map((n) =>
+        get(home(n) + 'feed/atom').then((xml) => (xml.split('<entry>')[0].match(/<title>[^<]*?([^\s<]+@[^\s<]+)<\/title>/) || [])[1], () => ''),
+      ),
+    );
+    // Gmail answers with the first account again when a number does not exist.
+    return names.map((name, n) => ({ n, name })).filter((a) => a.name && names.indexOf(a.name) === a.n);
+  }
+
+  root.Gmail = { accounts, readGmail, readFeed, newestWithCode };
   if (typeof module !== 'undefined') module.exports = root.Gmail;
 })(globalThis);

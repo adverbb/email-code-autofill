@@ -1,26 +1,9 @@
-importScripts('codes.js', 'gmail.js');
+importScripts('codes.js', 'gmail.js', 'providers.js');
 
 const MINUTE = 60_000;
-const PROVIDERS = {
-  gmail: { home: 'https://mail.google.com/mail/', matches: ['https://mail.google.com/*'] },
-  outlook: {
-    home: 'https://outlook.office.com/mail/',
-    matches: ['https://outlook.office.com/*', 'https://outlook.office365.com/*', 'https://outlook.cloud.microsoft/*', 'https://outlook.live.com/*'],
-  },
-  outlookPersonal: { home: 'https://outlook.live.com/mail/', matches: ['https://outlook.live.com/*'] },
-};
 
 async function settings() {
   return { inbox: null, sites: {}, autoSubmit: true, ...(await chrome.storage.local.get(['inbox', 'sites', 'autoSubmit'])) };
-}
-
-function inboxSource(inbox) {
-  if (inbox.kind === 'other') return { home: inbox.url, matches: [new URL(inbox.url).origin + '/*'] };
-  if (inbox.kind === 'gmail') {
-    const base = `https://mail.google.com/mail/u/${inbox.account || 0}/`;
-    return { home: base, matches: [base + '*'] };
-  }
-  return PROVIDERS[inbox.kind];
 }
 
 // ---- Which sites the fill script runs on ----
@@ -56,40 +39,51 @@ chrome.storage.local.onChanged.addListener((c) => c.sites && syncSites());
 
 // ---- Reading the inbox ----
 
-// Runs inside the webmail tab. Returns only messages that show a time of day, meaning they came today.
+// Runs inside the webmail tab. Finds every time of day on the page, since only today's mail shows one,
+// and returns the message each belongs to. That way it needs to know little about each service.
 function readMessageList() {
-  const rows = document.querySelectorAll(
-    'tr.zA, [role="option"], [role="row"], [role="listitem"], [data-convid], [data-test-id="message-list-item"], [data-message-id], li',
-  );
-  const out = [];
-  for (const row of [...rows].slice(0, 60)) {
-    const parts = [];
-    let time = 0;
-    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const s = walker.currentNode.data.trim();
-      if (!s) continue;
-      const t = s.match(/^(\d{1,2}):(\d{2})\s?(?:([ap])\.?m\.?)?(?:\s*\(.*\))?$/i);
-      if (!t) {
-        parts.push(s);
-        continue;
-      }
-      const hour = t[3] ? (t[1] % 12) + (/p/i.test(t[3]) ? 12 : 0) : +t[1];
-      const d = new Date();
-      d.setHours(hour, +t[2], 0, 0);
-      if (d > Date.now() + 120_000) d.setDate(d.getDate() - 1);
-      time = d.getTime();
+  const ROW =
+    'tr.zA, [data-message-id], [data-convid], [data-test-id="message-list-item"], [data-shortcut-target="item-container"], [role="option"], [role="row"], [role="listitem"], [role="treeitem"], li';
+  const TIME = /^(\d{1,2}):(\d{2})\s?(?:([ap])\.?m\.?)?(?:\s*\(.*\))?$/i;
+
+  // Without a known row: the nearest box with real text that sits among others like it.
+  const guessRow = (el) => {
+    for (let n = el; n.parentElement && n !== document.body; n = n.parentElement) {
+      const alike = [...n.parentElement.children].filter((c) => c.tagName === n.tagName).length;
+      if (alike >= 3 && n.textContent.trim().length > 25) return n;
     }
-    if (!time) continue;
-    const sender = [...row.querySelectorAll('[email], [title*="@"]')].map((e) => e.getAttribute('email') || e.title).join(' ');
-    out.push({ text: parts.join(' ').slice(0, 2000), sender, time });
+    return null;
+  };
+
+  const rows = new Map();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode() && rows.size < 80) {
+    const t = walker.currentNode.data.trim().match(TIME);
+    if (!t) continue;
+    const el = walker.currentNode.parentElement;
+    const row = el.closest(ROW) || guessRow(el);
+    if (!row) continue;
+    const hour = t[3] ? (t[1] % 12) + (/p/i.test(t[3]) ? 12 : 0) : +t[1];
+    const d = new Date();
+    d.setHours(hour, +t[2], 0, 0);
+    if (d > Date.now() + 120_000) d.setDate(d.getDate() - 1);
+    rows.set(row, d.getTime());
   }
-  return out;
+  return [...rows].map(([row, time]) => {
+    const parts = [];
+    const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) {
+      const s = texts.currentNode.data.trim();
+      if (s && !TIME.test(s) && !/^(script|style)$/i.test(texts.currentNode.parentElement.tagName)) parts.push(s);
+    }
+    const sender = [...row.querySelectorAll('[email], [title*="@"]')].map((e) => e.getAttribute('email') || e.title).join(' ');
+    return { text: parts.join(' ').slice(0, 2000), sender, time };
+  });
 }
 
 async function readInboxTab(inbox, openIfMissing) {
-  const { home, matches } = inboxSource(inbox);
-  const tabs = await chrome.tabs.query({ url: matches });
+  const home = Providers.homeFor(inbox);
+  const tabs = await chrome.tabs.query({ url: Providers.tabsFor(inbox) });
   if (!tabs.length) {
     if (!openIfMissing) return { messages: [], note: 'no-tab' };
     // One tab at a time: if ours is still open it is loading, or waiting for the person to sign in.
@@ -110,9 +104,9 @@ async function readInboxTab(inbox, openIfMissing) {
     if (tab.status !== 'complete') continue; // a loading page would hold up the reply
     try {
       // Chrome can freeze a background tab, and a frozen tab never answers. So stop waiting after a moment.
-      const reading = chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readMessageList });
-      const [{ result }] = await Promise.race([reading, new Promise((_, fail) => setTimeout(fail, 1500, new Error('no answer')))]);
-      messages.push(...(result || []));
+      const reading = chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: readMessageList });
+      const frames = await Promise.race([reading, new Promise((_, fail) => setTimeout(fail, 1500, new Error('no answer')))]);
+      messages.push(...frames.flatMap((f) => f.result || []));
     } catch {
       // The tab is frozen, closed, or moved to a page we may not read.
     }
@@ -130,18 +124,27 @@ async function closeOpenedTab() {
 }
 
 // Reads new mail. `pick` finds a usable code in a list of messages.
-async function readInbox(inbox, since, sender, pick) {
+let misses = 0; // times in a row that Gmail could not be read
+
+async function readInbox(inbox, since, sender, pick, alsoSpam) {
+  if (!navigator.onLine) return { messages: [], note: 'offline' };
   if (inbox.kind !== 'gmail') return readInboxTab(inbox, true);
-  const gmail = await Gmail.readGmail(inbox.account, {
+  const options = {
     since,
     sender,
     hasCode: (text) => !!Codes.extractCode(text),
     looksLikeCode: Codes.looksLikeCode,
-  }).catch(() => null);
+  };
+  const gmail = await Gmail.readGmail(inbox.account, options).catch(() => null);
+  misses = gmail ? 0 : misses + 1;
   if (gmail && pick(gmail.messages)) return { ...gmail, note: 'feed' };
   // Mail that was already opened is not in the list above, so also look at a Gmail tab if there is one.
-  // If Gmail could not be read at all, open a tab: the person may need to sign in.
-  const tab = await readInboxTab(inbox, !gmail);
+  // If Gmail keeps failing, open a tab: the person may need to sign in.
+  const tab = await readInboxTab(inbox, misses >= 3);
+  if (gmail && alsoSpam && !pick(tab.messages)) {
+    const spam = await Gmail.readGmail(inbox.account, { ...options, folder: 'spam' }).catch(() => null);
+    if (spam && pick(spam.messages)) return { ...spam, note: 'spam' };
+  }
   return {
     messages: [...(gmail?.messages || []), ...tab.messages],
     count: (gmail?.count || 0) + tab.messages.length,
@@ -156,6 +159,12 @@ async function usedCodes() {
   return used.filter((u) => Date.now() - u.at < 60 * MINUTE);
 }
 
+// Times the sign-in button was pressed lately, on one site or on all.
+async function presses(origin) {
+  const { presses = [] } = await chrome.storage.session.get('presses');
+  return presses.filter((p) => Date.now() - p.at < 1.5 * MINUTE && (!origin || p.site === origin));
+}
+
 async function handle(msg, sender) {
   const { inbox, sites, autoSubmit } = await settings();
 
@@ -165,6 +174,11 @@ async function handle(msg, sender) {
     return { note, count: count ?? messages.length };
   }
 
+  if (msg.type === 'accounts') {
+    if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return { error: 'Not allowed.' };
+    return { accounts: await Gmail.accounts() };
+  }
+
   // Everything below is for the fill script, and only on sites the person turned on.
   const site = sender.tab && sites[sender.origin];
   if (!site) return { error: 'This site is not turned on.' };
@@ -172,17 +186,22 @@ async function handle(msg, sender) {
   if (msg.type === 'get-code') {
     if (!inbox) return { error: 'Choose your email in the extension first.' };
     const since = Math.max(Number(msg.since) || 0, Date.now() - 15 * MINUTE); // never look back further
-    const sender = site.sender || '';
+    const from = site.sender || '';
     const used = await usedCodes();
-    const pick = (messages) => Codes.pickCode(messages, { since, used, sender });
-    const { messages, count, note } = await readInbox(inbox, since, sender, pick);
+    const pick = (messages) => Codes.pickCode(messages, { since, used, sender: from });
+    const { messages, count, note } = await readInbox(inbox, since, from, pick, Number(msg.waited) > 4000);
     const hit = pick(messages);
-    if (hit) return { code: hit.code, until: hit.exact ? hit.time : hit.time + MINUTE, autoSubmit };
-    return { note, count: count ?? messages.length, alreadyUsed: !!Codes.pickCode(messages, { since, sender }) };
+    if (hit) {
+      // Stop pressing the button if codes keep being refused, so the person is not locked out.
+      const press = autoSubmit && (await presses(sender.origin)).length < 3;
+      return { code: hit.code, until: hit.exact ? hit.time : hit.time + MINUTE, autoSubmit: press, note };
+    }
+    return { note, count: count ?? messages.length, alreadyUsed: !!Codes.pickCode(messages, { since, sender: from }) };
   }
   if (msg.type === 'used-code') {
     const entry = { code: String(msg.code), until: Number(msg.until) || Date.now(), at: Date.now() };
     await chrome.storage.session.set({ used: [...(await usedCodes()), entry] });
+    if (msg.pressed) await chrome.storage.session.set({ presses: [...(await presses()), { site: sender.origin, at: Date.now() }] });
     await closeOpenedTab();
     return {};
   }

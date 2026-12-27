@@ -10,25 +10,29 @@ const G=process.argv[2];
   require('child_process').execSync(`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${b}/k.pem -out ${b}/c.pem -days 2 -subj /CN=test`,{stdio:'ignore'});
 }
 const {chromium}=require('playwright');const https=require('https'),fs=require('fs'),path=require('path'),assert=require('assert');
-const PORT={A:8443,B:8444,C:8445,D:8446}[G];let signedOut=false,feed=[],feedMode='ok',outlook='';const hits=[];
-let prints=0;const ids=new Map();const idOf=m=>{if(!ids.has(m))ids.set(m,(0x1a2b00000000+ids.size).toString(16));return ids.get(m)};
+const PORT={A:8443,B:8444,C:8445,D:8446,E:8447}[G];let signedOut=false,feed=[],feedMode='ok',outlook='';const hits=[];
+let prints=0,spam=[],status=200;const ids=new Map();const idOf=m=>{if(!ids.has(m))ids.set(m,(0x1a2b00000000+ids.size).toString(16));return ids.get(m)};
 const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
 const pages={
  '/single':'<p>We sent a code to your email</p><form onsubmit="event.preventDefault();window.sent=c.value"><label>Verification Code <input id=c></label><label><input type=checkbox>Remember me</label><button>Verify</button></form>',
  '/split':'<p>Enter code</p>'+'<input maxlength=1 class=d>'.repeat(6),
  '/spa':'<div id=r><input name=username><input type=password name=password></div><script>setTimeout(()=>r.innerHTML="<p>Enter the code we sent to your email</p><input name=credential id=c placeholder=Code>",1500)</script>',
  '/campus':'<h1>Multi-factor login required</h1><p>A One Time Passcode (OTP) was delivered to the alternate email address you provided.</p><p>Please enter the OTP. (Note: It may take 1 to 2 minutes for delivery)</p><form onsubmit="event.preventDefault();window.sent=c.value"><label for=u>Username</label><input id=u name=Ecom_User_ID readonly value="me@my.school.test"><label for=c>2nd Factor / One Time Passcode</label><input id=c type=password name=nffc autocomplete=off><button type=button aria-label="Show">👁</button><a href="#opt">One Time Passcode(OTP) Options</a><label><input type=checkbox id=rem>Remember this device?</label><button type=button onclick="window.cancelled=1">Cancel</button><button>Login</button></form>',
+ '/sms':'<p>We sent a text message to your phone ending 42</p><input name=otp id=c>',
+ '/links':'<p>We emailed you a code</p><input name=otp id=c><a href="#" onclick="window.sent=c.value">Continue</a>',
  '/eight':'<p>Enter code</p>'+'<input maxlength=1 class=d>'.repeat(8),
  '/plain':'<p>Checkout</p><input name=zipcode><input name=promoCode><input name=email><input name=q placeholder="Search course code">'};
 const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.readFileSync('build-'+G+'/c.pem')},(q,s)=>{const h=q.headers.host;hits.push(h+q.url);
  if(h.startsWith('mail.google')&&q.url.includes('feed/atom')){
   if(feedMode==='401'){s.writeHead(401,{'WWW-Authenticate':'Basic realm="New mail feed"'});return s.end('no')}
-  return s.end('<?xml version="1.0"?><feed><title>Gmail</title>'+feed.map(e=>{const l=e.msgs?e.msgs[0]:e,z=e.msgs?e.msgs.at(-1):e;return `<entry><title>${esc(l.t)}</title><summary>${esc(l.s)}</summary><link rel="alternate" href="http://mail.google.com/mail/u/0?account_id=x&amp;message_id=${idOf(z)}&amp;view=conv&amp;extsrc=atom"/><modified>${z.d}</modified><issued>${z.d}</issued><author><name>School</name><email>no-reply@school.test</email></author></entry>`}).join('')+'</feed>')}
- if(h.startsWith('mail.google')&&q.url.includes('view=pt')){prints++;const id=q.url.match(/th=([0-9a-f]+)/)[1];const e=feed.find(e=>idOf(e.msgs?e.msgs.at(-1):e)===id);let prev='';
+  if(status!==200){s.writeHead(status);return s.end('')}
+  const n=+q.url.match(/u\/(\d)/)[1],who=['me@gmail.test','other@gmail.test'][n]||'me@gmail.test';
+  return s.end('<?xml version="1.0"?><feed><title>Gmail - Inbox for '+who+'</title>'+(q.url.includes('/spam')?spam:n===1?[]:feed).map(e=>{const l=e.msgs?e.msgs[0]:e,z=e.msgs?e.msgs.at(-1):e;return `<entry><title>${esc(l.t)}</title><summary>${esc(l.s)}</summary><link rel="alternate" href="http://mail.google.com/mail/u/0?account_id=x&amp;message_id=${idOf(z)}&amp;view=conv&amp;extsrc=atom"/><modified>${z.d}</modified><issued>${z.d}</issued><author><name>School</name><email>no-reply@school.test</email></author></entry>`}).join('')+'</feed>')}
+ if(h.startsWith('mail.google')&&q.url.includes('view=pt')){prints++;const id=q.url.match(/th=([0-9a-f]+)/)[1];const e=(q.url.includes('search=spam')?spam:feed).find(e=>idOf(e.msgs?e.msgs.at(-1):e)===id);let prev='';
   return s.end('<title>Gmail - x</title>'+(e.msgs||[e]).map(m=>{const b=m.s===prev?'[Quoted text hidden]':esc(m.s);prev=m.s;return `<table><tr><td>School &lt;no-reply@school.test&gt;</td><td>Sun, Dec 27, 2026 at 1:3${1} AM</td></tr><tr><td>${b}</td></tr></table>`}).join(''))}
  if(h.startsWith('mail.google')&&signedOut){s.writeHead(302,{location:'https://accounts.google.com/x'});return s.end()}
  s.setHeader('content-type','text/html');
- if(h.startsWith('mail.google')||h.startsWith('outlook'))return s.end(outlook);
+ if(/^(mail\.(google|yahoo|aol|proton)|outlook|www\.icloud)/.test(h))return s.end(outlook);
  s.end('<!doctype html><body>'+(pages[q.url]||'home'))}).listen(PORT);
 (async()=>{
  const ext=path.resolve('build-'+G);
@@ -61,11 +65,39 @@ const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.r
   thread.msgs=[...thread.msgs,otp(code)];feed=[thread];const t=Date.now();await p.waitForFunction(()=>window.sent,null,{timeout:9000});
   assert.equal(await p.evaluate(()=>window.sent),code);assert(!await p.evaluate(()=>window.cancelled));ok(`${n} (${Date.now()-t} ms, Login pressed, Cancel not)`);await p.waitForTimeout(500)};
  const thread={msgs:[]};
- await login('411111','1st login');await login('237000','2nd login, new code in same conversation');await login('237000','3rd login, same code sent again');await login('590123','4th login, another new code');
+ await login('411111','1st login');await login('237000','2nd login, new code in same conversation');await login('237000','3rd login, same code sent again');await sw.evaluate(()=>chrome.storage.session.remove('presses')); // as if some minutes passed
+ await login('590123','4th login, another new code');
  // Fresh install with an old conversation: must wait for the new email.
  await sw.evaluate(()=>chrome.storage.session.clear());thread.msgs=[{...otp('411111'),d:new Date(Date.now()-3*60000).toISOString()}];feed=[thread];await login('777888','fresh install, old code in conversation');
  // Slow delivery, past the first minute
  const n=prints;await p.goto('https://school.test/campus');await p.waitForTimeout(13500);await p.screenshot({path:'build-'+G+'/wait.png'});thread.msgs=[...thread.msgs,otp('606060')];await p.waitForFunction(()=>window.sent==='606060',null,{timeout:9000});ok('email 14 seconds late; emails opened: '+(prints-n));
+ }else if(G==='E'){
+ await set({inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});
+ const otp=c=>mail('OTP','Your one-time passcode: '+c);
+ const sentIs=v=>p.waitForFunction(v=>window.sent===v,v,{timeout:12000});
+ await p.goto('https://school.test/campus');spam=[otp('313131')];await sentIs('313131');ok('code in spam is found');spam=[];
+ await p.goto('https://school.test/links');feed=[otp('424242')];await sentIs('424242');ok('Continue that is a link is pressed');
+ let n=hits.length;await p.goto('https://school.test/sms');await p.waitForTimeout(1500);assert(!hits.slice(n).some(h=>h.includes('mail.')));ok('text-message code page is left alone');
+ await p.goto('https://school.test/campus');await p.waitForTimeout(300);feed=[otp('535353')];await sentIs('535353');
+ await p.goto('https://school.test/campus');await p.waitForTimeout(300);feed=[otp('646464')];await val(p,'646464');await p.waitForTimeout(600);assert.equal(await p.evaluate(()=>window.sent),undefined);ok('after 3 presses it fills but stops pressing');
+ await sw.evaluate(()=>chrome.storage.session.clear());
+ // Gmail hiccups must not open a tab
+ feed=[];
+ await p.goto('https://school.test/campus');await p.waitForTimeout(300);status=500;await p.waitForTimeout(1300);status=200;feed=[otp('757575')];await sentIs('757575');assert(!ctx.pages().some(x=>x.url().includes('mail.google')));ok('short Gmail error: no tab opened');
+ // The person opened the email themselves, so it is no longer unread
+ feed=[];const t=new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
+ outlook=`<div data-message-id="#msg-f:1"><span email="no-reply@school.test">School</span><span class=g3>${t} (0 minutes ago)</span><div>Your one-time passcode: 868686</div></div>`;
+ await p.goto('https://school.test/campus');const g=await ctx.newPage();await g.goto('https://mail.google.com/mail/u/0/#inbox/x');await p.bringToFront();await sentIs('868686');ok('email already opened in a Gmail tab');await g.close();
+ // A code page left in a background tab must not take the code
+ await sw.evaluate(()=>chrome.storage.session.clear());
+ await p.goto('https://school.test/campus');
+ // Runs in the extension's own world on the page, where document.hidden is what its script sees.
+ const hide=h=>sw.evaluate(async h=>{const [t]=await chrome.tabs.query({url:'https://school.test/campus'});await chrome.scripting.executeScript({target:{tabId:t.id},args:[h],func:h=>{Object.defineProperty(document,'hidden',{value:h,configurable:true});document.dispatchEvent(new Event('visibilitychange'))}})},h);
+ await hide(true);await p.waitForTimeout(1200);feed=[otp('979797')];await p.waitForTimeout(2000);assert.equal(await p.inputValue('#c'),'');ok('hidden code page waits');
+ await hide(false);await sentIs('979797');ok('and fills once shown');
+ const id=sw.url().split('/')[2];const pop=await ctx.newPage();await pop.goto(`chrome-extension://${id}/popup.html`);await pop.click('summary');await pop.waitForTimeout(900);
+ await pop.setViewportSize({width:320,height:300});
+ const names=await pop.$$eval('#account option',o=>o.map(x=>x.textContent));assert.deepEqual(names,['me@gmail.test','other@gmail.test']);ok('settings list the real Gmail addresses');
  }else if(G==='C'){
  await set({autoSubmit:false,inbox:{kind:'gmail',account:0},sites:{'https://school.test':{sender:''}}});
  // A Gmail tab that never answers, like one Chrome has frozen in the background.
@@ -87,10 +119,17 @@ const srv=https.createServer({key:fs.readFileSync('build-'+G+'/k.pem'),cert:fs.r
  await set({inbox:{kind:'outlook'}});
  outlook=`<div role=listbox><div role=option><span title="no-reply@school.test">School</span><span>Verification code</span><span>${now}</span><span>Your code is 678901</span></div></div>`;
  await p.waitForTimeout(400);await p.goto('https://school.test/single');await val(p,'678901');ok('Outlook-style list in background tab');
+ const old='<div class=x><div>Bank</div><div>Your code is 999111</div><div>Dec 20</div></div>';
+ for(const [kind,code,html] of [['yahoo','121212',c=>`<ul><li><a data-test-id="message-list-item"><span>School</span><span>Your code is ${c}</span><span>${now}</span></a></li><li>Bank Your code is 999111 <span>Dec 20</span></li></ul>`],
+  ['icloud','232323',c=>`<iframe srcdoc='<div>${old}<div class=x><div>School</div><div>Your code is ${c}</div><div>${now}</div></div>${old}</div>'></iframe>`],
+  ['aol','343434',c=>`<div>${old}<div class=x><div>School</div><div>Your code is ${c}</div><div>${now}</div></div>${old}</div>`],
+  ['proton','454545',c=>`<div>${old}<div data-shortcut-target="item-container"><span>School</span><span>Your code is ${c}</span><time>${now}</time></div>${old}</div>`]]){
+  await set({inbox:{kind}});await sw.evaluate(()=>chrome.storage.session.remove('presses'));outlook=html(code);await p.waitForTimeout(300);await p.goto('https://school.test/single');await val(p,code);ok('imitation '+kind+' inbox');await p.waitForTimeout(300);
+ }
  // popup
  const id=sw.url().split('/')[2];const errs=[];await p.bringToFront();
  const show=async(f,tabUrl)=>{const pop=await ctx.newPage();pop.on('pageerror',e=>errs.push(e.message));await pop.addInitScript(u=>{const q=chrome.tabs.query;chrome.tabs.query=async()=>[{id:1,url:u}]},tabUrl);await pop.setViewportSize({width:320,height:f==='on'?640:400});await pop.goto(`chrome-extension://${id}/popup.html`);await pop.waitForTimeout(900);return pop};
- let pop=await show('off','https://new.test/login');assert(await pop.isVisible('#on'));await pop.screenshot({path:'build-'+G+'/off.png'});await pop.click('#on');await pop.waitForTimeout(500);assert.match(await pop.textContent('#title'),/by themselves/);ok('popup: one click turns a site on');
+ let pop=await show('off','https://new.test/login');assert(await pop.isVisible('#on'));await pop.screenshot({path:'build-'+G+'/off.png'});await pop.click('#on');await pop.waitForTimeout(500);assert.match(await pop.textContent('#title'),/^On for new.test/);ok('popup: one click turns a site on');
  const reg=await sw.evaluate(()=>chrome.scripting.getRegisteredContentScripts());assert(reg.some(r=>r.id==='https://new.test'));
  await pop.click('summary');await pop.click('#test');await pop.waitForTimeout(1500);console.log('inbox check says:',await pop.textContent('#status'));await pop.setViewportSize({width:320,height:640});await pop.screenshot({path:'build-'+G+'/on.png'});
  pop=await show('none','chrome://newtab/');assert(!await pop.isVisible('#on'));await pop.screenshot({path:'build-'+G+'/none.png'});assert.deepEqual(errs,[]);ok('popup: no script errors');
